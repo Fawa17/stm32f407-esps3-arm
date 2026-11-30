@@ -60,8 +60,8 @@ static uint8_t Flash_WriteWord(uint32_t addr, uint32_t data) {
 }
 
 /* 增量 CRC：与 FlashDrv_Crc32 用同一张表，结果与 zlib.crc32 一致 */
-static uint32_t Crc32_Byte(uint32_t crc, uint8_t b) {
-    return FlashDrv_Crc32Update(crc, &b, 1U);
+static uint32_t Crc32_Byte(uint32_t crc, uint8_t byte) {
+    return FlashDrv_Crc32Update(crc, &byte, 1U);
 }
 
 /* -------------------------------------------------------------------------- */
@@ -123,18 +123,18 @@ uint8_t IAP_Begin(uint32_t size, uint32_t crc) {
 
     /* 擦一个 128KB 扇区要 1~2 秒，这期间喂不了狗：擦之前先喂一次，
        两次擦除之间再喂一次（IWDG 约 6 秒，单次擦除不会超）。 */
-    Watchdog_Feed();
+    Watchdog_FeedRaw();
     if (Flash_EraseSector(META_SECTOR) == 0U) {
         Flash_Lock();
         return IAP_ERR;
     }
-    Watchdog_Feed();
+    Watchdog_FeedRaw();
     if (Flash_EraseSector(STAGE_SECTOR) == 0U) {
         Flash_Lock();
         return IAP_ERR;
     }
     Flash_Lock();
-    Watchdog_Feed();
+    Watchdog_FeedRaw();
 
     s_size = size;
     s_written = 0UL;
@@ -150,7 +150,7 @@ uint8_t IAP_Begin(uint32_t size, uint32_t crc) {
 }
 
 uint8_t IAP_Write(uint32_t offset, const uint8_t *data, uint32_t len) {
-    uint32_t i;
+    uint32_t byte_idx;
     uint8_t ok = 1U;
 
     if (s_active == 0U || data == NULL) {
@@ -165,17 +165,17 @@ uint8_t IAP_Write(uint32_t offset, const uint8_t *data, uint32_t len) {
 
     Flash_Unlock();
 
-    for (i = 0U; i < len; i++) {
-        uint8_t b = data[i];
+    for (byte_idx = 0U; byte_idx < len; byte_idx++) {
+        uint8_t byte_value = data[byte_idx];
 
-        s_crc = Crc32_Byte(s_crc, b);
-        s_word[s_word_n++] = b;
+        s_crc = Crc32_Byte(s_crc, byte_value);
+        s_word[s_word_n++] = byte_value;
         s_written++;
 
         if (s_word_n == 4UL) {
-            uint32_t w = (uint32_t)s_word[0] | ((uint32_t)s_word[1] << 8) |
-                         ((uint32_t)s_word[2] << 16) | ((uint32_t)s_word[3] << 24);
-            if (Flash_WriteWord(IAP_STAGE_BASE + (s_written - 4UL), w) == 0U) {
+            uint32_t word = (uint32_t)s_word[0] | ((uint32_t)s_word[1] << 8) |
+                            ((uint32_t)s_word[2] << 16) | ((uint32_t)s_word[3] << 24);
+            if (Flash_WriteWord(IAP_STAGE_BASE + (s_written - 4UL), word) == 0U) {
                 ok = 0U;
                 break;
             }
@@ -190,7 +190,7 @@ uint8_t IAP_Write(uint32_t offset, const uint8_t *data, uint32_t len) {
 uint8_t IAP_End(uint32_t crc) {
     uint32_t calc;
     uint32_t words[4];
-    uint32_t i;
+    uint32_t byte_idx;
 
     if (s_active == 0U) {
         return IAP_ERR;
@@ -198,15 +198,15 @@ uint8_t IAP_End(uint32_t crc) {
 
     /* 补满最后一个字（补 0xFF，与擦除态一致；CRC 只算到 s_size） */
     if (s_word_n != 0UL) {
-        uint32_t w = 0UL;
-        uint32_t k;
+        uint32_t word = 0UL;
+        uint32_t word_idx;
 
-        for (k = 0UL; k < 4UL; k++) {
-            uint32_t b = (k < s_word_n) ? (uint32_t)s_word[k] : 0xFFUL;
-            w |= b << (8UL * k);
+        for (word_idx = 0UL; word_idx < 4UL; word_idx++) {
+            uint32_t byte_value = (word_idx < s_word_n) ? (uint32_t)s_word[word_idx] : 0xFFUL;
+            word |= byte_value << (8UL * word_idx);
         }
         Flash_Unlock();
-        if (Flash_WriteWord(IAP_STAGE_BASE + (s_written - s_word_n), w) == 0U) {
+        if (Flash_WriteWord(IAP_STAGE_BASE + (s_written - s_word_n), word) == 0U) {
             Flash_Lock();
             return IAP_ERR;
         }
@@ -230,9 +230,9 @@ uint8_t IAP_End(uint32_t crc) {
     words[3] = IAP_META_PENDING;
 
     Flash_Unlock();
-    Watchdog_Feed(); /* 写元数据后马上就要重启，这里喂一次防止半路被狗咬 */
-    for (i = 0UL; i < 4UL; i++) {
-        if (Flash_WriteWord(IAP_META_BASE + i * 4UL, words[i]) == 0U) {
+    Watchdog_FeedRaw(); /* 写元数据后马上就要重启，这里喂一次防止半路被狗咬 */
+    for (byte_idx = 0UL; byte_idx < 4UL; byte_idx++) {
+        if (Flash_WriteWord(IAP_META_BASE + byte_idx * 4UL, words[byte_idx]) == 0U) {
             Flash_Lock();
             return IAP_ERR;
         }

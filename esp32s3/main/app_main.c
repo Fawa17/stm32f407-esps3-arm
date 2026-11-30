@@ -25,6 +25,7 @@ void app_main(void) {
 
     mirror_load(); /* 上次用 /api/mirror 定的关节方向 */
 
+    arm_state_init(); /* 姿态锁、升级标志、插补队列 */
     link_init();
     xTaskCreate(line_task, "line", 4096, NULL, 4, NULL); /* 笛卡尔直线插补 */
 
@@ -39,18 +40,23 @@ void app_main(void) {
     ESP_LOGI(TAG, "ready  fw=%s  几何: D1=%.2f A1=%.2f A2=%.2f A3=%.2f", FW_TAG, (double)ARM_D1,
              (double)ARM_A1, (double)ARM_A2, (double)ARM_A3);
 
-    /* 开机先要一次状态，并把模式设成默认值（1 = 网络控制） */
-    vTaskDelay(pdMS_TO_TICKS(300));
-    link_send("H,1");
-    link_send("M,%d", DEFAULT_MODE);
-    s_mode = DEFAULT_MODE;
-    link_send("G,1"); /* 上电先把夹爪合上 */
-    link_send("Q");
+    /* 开机握手：STM32 那边上电要 1 秒多才配好串口，只发一次很可能丢在空气里。
+     * 连发三次（间隔 1.2 秒），期间 s_mode 保持 -1，网页显示"未知"而不是乱猜。 */
+    for (int attempt = 0; attempt < 3; attempt++) {
+        vTaskDelay(pdMS_TO_TICKS(attempt == 0 ? 300 : 1200));
+        link_send("H,1");
+        link_send("M,%d", DEFAULT_MODE);
+        if (attempt == 0) {
+            link_send("G,1"); /* 上电先把夹爪合上 */
+        }
+        link_send("Q");
+    }
 
     while (true) {
         vTaskDelay(pdMS_TO_TICKS(5000));
+        int ang[6];
+        state_get_pose(ang, NULL);
         ESP_LOGI(TAG, "ip=%s mode=%d link=%d angles=%d/%d/%d/%d/%d/%d", cur_ip_str(), (int)s_mode,
-                 link_ok() ? 1 : 0, s_angles[0], s_angles[1], s_angles[2], s_angles[3], s_angles[4],
-                 s_angles[5]);
+                 link_ok() ? 1 : 0, ang[0], ang[1], ang[2], ang[3], ang[4], ang[5]);
     }
 }

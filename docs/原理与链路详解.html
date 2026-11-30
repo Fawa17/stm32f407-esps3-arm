@@ -1,0 +1,863 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>双芯六轴机械臂 · 原理与链路详解</title>
+<meta name="description" content="STM32F407 与 ESP32-S3 双芯六轴机械臂的原理、链路与技术细节">
+<style>
+:root{
+  --bg:#f5f7fa; --surface:#ffffff; --surface-2:#f8fafc;
+  --text:#1e293b; --muted:#64748b; --border:#e2e8f0;
+  --accent:#2563eb; --accent-soft:#eff6ff; --accent-weak:#dbeafe;
+  --code-bg:#f1f5f9; --code-text:#c026d3; --pre-bg:#f8fafc;
+  --warn-bg:#fffbeb; --warn-border:#f59e0b; --ok:#059669;
+  --shadow:0 1px 2px rgba(15,23,42,.05),0 8px 24px rgba(15,23,42,.04);
+}
+[data-theme="dark"]{
+  --bg:#0b1220; --surface:#111c2e; --surface-2:#17243a;
+  --text:#e2e8f0; --muted:#94a3b8; --border:#334155;
+  --accent:#60a5fa; --accent-soft:rgba(59,130,246,.14); --accent-weak:rgba(59,130,246,.22);
+  --code-bg:#1e293b; --code-text:#f0abfc; --pre-bg:#0d1626;
+  --warn-bg:rgba(245,158,11,.10); --warn-border:#d97706; --ok:#34d399;
+  --shadow:0 1px 3px rgba(0,0,0,.35);
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;background:var(--bg);color:var(--text);
+  font-family:"Inter","PingFang SC","Microsoft YaHei",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  font-size:15px;line-height:1.78;-webkit-font-smoothing:antialiased}
+.progress{position:fixed;top:0;left:0;height:3px;background:linear-gradient(90deg,var(--accent),#8b5cf6);z-index:80;width:0;transition:width .1s linear}
+.topbar{position:sticky;top:0;z-index:60;height:64px;background:var(--surface);border-bottom:1px solid var(--border);
+  display:flex;align-items:center;justify-content:space-between;padding:0 26px;box-shadow:var(--shadow)}
+.brand{display:flex;align-items:center;gap:12px;min-width:0}
+.logo{width:36px;height:36px;flex:none;border-radius:10px;background:linear-gradient(135deg,#2563eb,#7c3aed);
+  color:#fff;display:grid;place-items:center;font-size:19px;font-weight:700;box-shadow:0 4px 12px rgba(37,99,235,.28)}
+.brand-title{font-weight:700;font-size:16px;letter-spacing:.2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.brand-sub{font-size:11px;color:var(--muted);letter-spacing:.4px}
+.actions{display:flex;align-items:center;gap:10px}
+.btn{border:1px solid var(--border);background:var(--surface);color:var(--text);border-radius:9px;
+  height:34px;padding:0 12px;font-size:13px;font-weight:600;cursor:pointer;display:inline-flex;align-items:center;gap:6px;
+  text-decoration:none;transition:.16s}
+.btn:hover{border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+.icon-btn{width:34px;justify-content:center;font-size:16px;padding:0}
+.menu-btn{display:none}
+.layout{display:flex;max-width:1500px;margin:0 auto;align-items:flex-start}
+.sidebar{width:272px;flex:0 0 272px;position:sticky;top:64px;height:calc(100vh - 64px);overflow-y:auto;
+  padding:26px 14px 60px;border-right:1px solid var(--border);background:var(--surface)}
+.sidebar::-webkit-scrollbar,.content::-webkit-scrollbar,pre::-webkit-scrollbar{width:8px;height:8px}
+.sidebar::-webkit-scrollbar-thumb,pre::-webkit-scrollbar-thumb{background:var(--border);border-radius:8px}
+.toc-label{font-size:11px;font-weight:800;letter-spacing:1.6px;color:var(--muted);text-transform:uppercase;
+  padding:0 12px 12px}
+.toc a{display:block;padding:7px 12px;border-radius:8px;color:var(--muted);text-decoration:none;font-size:13.5px;
+  border-left:2px solid transparent;transition:.15s;line-height:1.45}
+.toc a:hover{background:var(--accent-soft);color:var(--accent)}
+.toc a.sub{padding-left:26px;font-size:12.5px;color:var(--muted);opacity:.92}
+.toc a.active{background:var(--accent-soft);color:var(--accent);font-weight:700;border-left-color:var(--accent)}
+.toc .group{margin-bottom:2px}
+.content{flex:1;min-width:0;max-width:980px;margin:0 auto;padding:40px 52px 120px}
+.content>h1:first-child{margin-top:0}
+h1,h2,h3,h4{line-height:1.35;scroll-margin-top:86px}
+h1{font-size:29px;font-weight:800;letter-spacing:-.4px;margin:0 0 20px;padding-bottom:16px;border-bottom:1px solid var(--border)}
+h2{font-size:21px;font-weight:800;margin:56px 0 20px;padding:0 0 12px 14px;border-bottom:1px solid var(--border);
+  position:relative;scroll-margin-top:86px}
+h2::before{content:"";position:absolute;left:0;top:3px;bottom:12px;width:4px;border-radius:3px;background:linear-gradient(180deg,#2563eb,#7c3aed)}
+h3{font-size:16.5px;font-weight:750;margin:34px 0 14px;color:var(--text);scroll-margin-top:86px}
+h3::before{content:"";display:inline-block;width:7px;height:7px;border-radius:2px;background:var(--accent);margin-right:9px;vertical-align:2px;opacity:.85}
+p{margin:12px 0}
+.content>ul,.content>ol{padding-left:24px;margin:12px 0}
+li{margin:6px 0;padding-left:3px}
+li::marker{color:var(--accent)}
+strong{font-weight:750;color:var(--text)}
+code{font-family:"JetBrains Mono","SFMono-Regular",Consolas,"Liberation Mono",monospace;
+  background:var(--code-bg);color:var(--code-text);padding:2px 6px;border-radius:5px;font-size:.86em;
+  border:1px solid var(--border)}
+pre{position:relative;background:var(--pre-bg);border:1px solid var(--border);border-radius:12px;
+  padding:18px 20px;margin:18px 0;overflow-x:auto;box-shadow:var(--shadow)}
+pre code{background:none;border:none;padding:0;color:var(--text);font-size:12.5px;line-height:1.7;white-space:pre}
+pre .copy{position:absolute;top:9px;right:9px;border:1px solid var(--border);background:var(--surface);color:var(--muted);
+  font-size:11px;font-weight:700;padding:4px 9px;border-radius:7px;cursor:pointer;opacity:0;transition:.15s}
+pre:hover .copy{opacity:1}
+pre .copy:hover{color:var(--accent);border-color:var(--accent)}
+blockquote{margin:18px 0;padding:13px 18px;background:var(--warn-bg);border-left:3px solid var(--warn-border);
+  border-radius:0 10px 10px 0;color:var(--text)}
+blockquote p{margin:0}
+table{border-collapse:separate;border-spacing:0;width:100%;margin:18px 0;font-size:13.5px;
+  border:1px solid var(--border);border-radius:11px;overflow:hidden;box-shadow:var(--shadow)}
+th{background:var(--accent-soft);color:var(--accent);font-weight:750;text-align:left;white-space:nowrap}
+th,td{padding:10px 14px;border-bottom:1px solid var(--border);border-right:1px solid var(--border);vertical-align:top}
+th:last-child,td:last-child{border-right:none}
+tbody tr:last-child td{border-bottom:none}
+tbody tr:hover{background:var(--surface-2)}
+td code,th code{white-space:nowrap}
+hr{border:none;border-top:1px solid var(--border);margin:34px 0}
+a{color:var(--accent)}
+a:hover{text-decoration:none}
+.backtop{position:fixed;right:26px;bottom:26px;z-index:50;width:42px;height:42px;border-radius:50%;
+  background:var(--surface);border:1px solid var(--border);color:var(--accent);box-shadow:var(--shadow);
+  cursor:pointer;font-size:18px;display:none;place-items:center}
+.backtop.show{display:grid}
+.foot{margin-top:70px;padding-top:20px;border-top:1px solid var(--border);color:var(--muted);font-size:12.5px;text-align:center}
+.mask{display:none}
+@media(max-width:1000px){
+  .content{padding:32px 28px 100px}
+  .sidebar{width:230px;flex-basis:230px}
+}
+@media(max-width:760px){
+  .topbar{padding:0 14px}
+  .brand-title{font-size:14px;max-width:52vw}
+  .brand-sub{display:none}
+  .menu-btn{display:inline-flex}
+  .sidebar{position:fixed;top:64px;left:0;bottom:0;height:auto;width:280px;z-index:55;transform:translateX(-100%);transition:transform .22s;box-shadow:12px 0 30px rgba(0,0,0,.12)}
+  .sidebar.open{transform:translateX(0)}
+  .mask.show{display:block;position:fixed;inset:64px 0 0;background:rgba(15,23,42,.4);z-index:54}
+  .content{padding:26px 18px 90px}
+  h1{font-size:23px}
+  h2{font-size:19px;margin-top:42px}
+  table{font-size:12px;display:block;overflow-x:auto;white-space:nowrap}
+  pre{padding:14px}
+  pre code{font-size:11.5px}
+}
+@media print{
+  .topbar,.sidebar,.progress,.backtop,.copy{display:none!important}
+  .content{max-width:none;padding:0}
+  body{background:#fff}
+  pre,table{box-shadow:none;break-inside:avoid}
+  .figure{box-shadow:none}
+}
+
+/* ============ 图形化图解 ============ */
+.figure{margin:24px 0;padding:24px 26px;background:var(--surface);border:1px solid var(--border);border-radius:16px;box-shadow:var(--shadow);overflow:hidden}
+.fig-cap{display:flex;align-items:center;gap:9px;font-size:11.5px;font-weight:800;letter-spacing:1.2px;color:var(--muted);margin-bottom:20px;flex-wrap:wrap}
+.fig-cap::before{content:"";width:16px;height:3px;border-radius:3px;background:linear-gradient(90deg,#2563eb,#8b5cf6);flex:none}
+.fig-cap .tag{margin-left:auto;font-size:10px;font-weight:700;letter-spacing:.2px;padding:3px 10px;border-radius:20px;background:var(--accent-soft);color:var(--accent);white-space:nowrap}
+.fig-note{margin-top:16px;padding:10px 14px;border-radius:9px;background:var(--accent-soft);color:var(--accent);font-size:12px;line-height:1.6}
+.fig-note.warn{background:var(--warn-bg);color:#b45309}
+[data-theme="dark"] .fig-note.warn{color:#fbbf24}
+
+/* 横向流程 */
+.flow{display:flex;align-items:stretch;gap:0;flex-wrap:wrap}
+.node{flex:1 1 130px;background:var(--surface-2);border:1px solid var(--border);border-radius:11px;padding:12px 13px;min-width:0}
+.node.primary{background:var(--accent-soft);border-color:var(--accent-weak)}
+.node.purple{background:rgba(139,92,246,.10);border-color:rgba(139,92,246,.30)}
+.node.green{background:rgba(5,150,105,.10);border-color:rgba(5,150,105,.28)}
+.node .nt{font-size:12.5px;font-weight:800;color:var(--text);margin-bottom:4px;display:flex;align-items:center;gap:7px;line-height:1.4}
+.node .nd{font-size:11px;color:var(--muted);line-height:1.65}
+.node .nd code{font-size:10.5px;padding:1px 4px}
+.node .num{width:19px;height:19px;border-radius:6px;background:var(--accent);color:#fff;font-size:10.5px;display:inline-grid;place-items:center;flex:none}
+.node.purple .num{background:#8b5cf6}.node.green .num{background:var(--ok)}
+.arr{display:flex;flex-direction:column;align-items:center;justify-content:center;min-width:48px;color:var(--accent);flex:none;padding:0 2px}
+.arr .al{font-size:9.5px;color:var(--muted);text-align:center;line-height:1.25;max-width:88px;margin-bottom:3px}
+.arr .as{font-size:19px;font-weight:700;line-height:1}
+.arr .ar-v{display:none}
+@media(max-width:760px){.flow{flex-direction:column}.arr{flex-direction:row;min-width:0;height:36px;gap:9px}.arr .al{margin:0;max-width:none;font-size:10px}.arr .ar-h{display:none}.arr .ar-v{display:inline}}
+
+/* 竖向时间线 */
+.tl{position:relative;padding-left:34px}
+.tl::before{content:"";position:absolute;left:11px;top:10px;bottom:10px;width:2px;background:linear-gradient(180deg,var(--accent),rgba(139,92,246,.45))}
+.tl-item{position:relative;padding-bottom:15px}
+.tl-item:last-child{padding-bottom:0}
+.tl-item::before{content:"";position:absolute;left:-28px;top:5px;width:11px;height:11px;border-radius:50%;background:var(--surface);border:3px solid var(--accent);box-shadow:0 0 0 3px var(--surface)}
+.tl-item.purple::before{border-color:#8b5cf6}.tl-item.green::before{border-color:var(--ok)}
+.tl-h{font-size:12.5px;font-weight:800;line-height:1.5}
+.tl-h .muted{color:var(--muted);font-weight:600}
+.tl-b{font-size:11.5px;color:var(--muted);margin-top:3px;line-height:1.7}
+.tl-b code{font-size:10.5px}
+.tl-sub{margin:8px 0 0;padding:9px 12px;background:var(--surface-2);border-radius:8px;border:1px solid var(--border);font-size:11px;color:var(--muted);line-height:1.8}
+.tl-item .chip{display:inline-block;margin:2px 4px 2px 0;padding:1px 8px;border-radius:20px;background:var(--accent-soft);color:var(--accent);font-size:10.5px;font-weight:700}
+
+/* 分支卡片 */
+.cards{display:grid;gap:10px}
+.cards.c2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.cards.c3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.cards.c4{grid-template-columns:repeat(4,minmax(0,1fr))}
+@media(max-width:760px){.cards.c2,.cards.c3,.cards.c4{grid-template-columns:1fr}}
+.card{background:var(--surface-2);border:1px solid var(--border);border-radius:10px;padding:12px 14px}
+.card.primary{background:var(--accent-soft);border-color:var(--accent-weak)}
+.card.warn{background:var(--warn-bg);border-color:rgba(245,158,11,.35)}
+.card.green{background:rgba(5,150,105,.09);border-color:rgba(5,150,105,.28)}
+.card .ct{font-size:12.5px;font-weight:800;color:var(--text);display:flex;align-items:center;gap:7px;margin-bottom:5px}
+.card .cd{font-size:11px;color:var(--muted);line-height:1.7}
+.card .cd code{font-size:10.5px}
+.card .ct .dot{width:7px;height:7px;border-radius:50%;background:var(--accent);flex:none}
+.card.warn .ct .dot{background:#f59e0b}.card.green .ct .dot{background:var(--ok)}
+
+/* 启动链路 */
+.boot-grid{display:grid;grid-template-columns:1fr 1.45fr 1fr;gap:12px}
+@media(max-width:1000px){.boot-grid{grid-template-columns:1fr}}
+.boot-card{background:var(--surface-2);border:1px solid var(--border);border-radius:12px;padding:15px}
+.bc-h{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:800;margin-bottom:12px;flex-wrap:wrap}
+.bc-h small{font-family:"JetBrains Mono",Consolas,monospace;font-size:10px;font-weight:600;color:var(--muted);background:var(--code-bg);padding:2px 6px;border-radius:5px}
+.bc-i{width:22px;height:22px;border-radius:7px;background:linear-gradient(135deg,#2563eb,#7c3aed);color:#fff;display:grid;place-items:center;font-size:11px;flex:none}
+.bc-list{margin:0;padding-left:17px;font-size:11px;line-height:1.75;color:var(--muted)}
+.bc-list li{margin:5px 0;padding-left:0}
+.bc-list code{font-size:10px}
+.bc-steps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+@media(max-width:520px){.bc-steps{grid-template-columns:1fr}}
+.bc-step{display:flex;gap:7px;align-items:flex-start;padding:6px 8px;border-radius:7px;background:var(--surface);border:1px solid var(--border);font-size:10.5px;line-height:1.55;color:var(--muted)}
+.bc-step b{font-family:"JetBrains Mono",Consolas,monospace;color:var(--accent);font-size:10px;flex:none;padding-top:1px}
+.bc-step strong{color:var(--text)}
+.task-row{display:flex;justify-content:space-between;gap:8px;padding:6px 9px;border-radius:7px;background:var(--surface);border:1px solid var(--border);font-size:11px;margin-bottom:5px}
+.task-row b{color:var(--accent);font-family:"JetBrains Mono",Consolas,monospace;font-size:10.5px}
+.task-row span{color:var(--muted)}
+.bc-note{margin-top:10px;padding:8px 10px;border-radius:8px;background:var(--accent-soft);color:var(--accent);font-size:10.5px;line-height:1.6}
+
+/* 计算式条 */
+.formula-strip{margin-top:12px;padding:11px 14px;border-radius:9px;background:var(--code-bg);border:1px solid var(--border);font-family:"JetBrains Mono",Consolas,monospace;font-size:11px;color:var(--text);line-height:1.8;overflow-x:auto;white-space:nowrap}
+.formula-strip em{font-style:normal;color:var(--accent);font-weight:700}
+
+/* OLED 屏幕模拟 */
+.oled-shell{background:#0b1220;border:7px solid #253347;border-radius:16px;padding:17px 20px 13px;box-shadow:0 14px 34px rgba(0,0,0,.25);max-width:560px}
+.oled-top{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid #1e2d43;color:#64748b;font-family:"JetBrains Mono",Consolas,monospace;font-size:10px;letter-spacing:.5px}
+.led{display:inline-block;width:7px;height:7px;border-radius:50%;background:#34d399;box-shadow:0 0 8px #34d399;margin-right:5px}
+.oled{font-family:"JetBrains Mono",Consolas,monospace;font-size:12.5px;line-height:2;color:#7dd3fc;white-space:pre;overflow-x:auto}
+.oled .k{color:#fcd34d;font-weight:700}
+.oled .cmt{color:#52657e;font-size:11px}
+.oled-foot{margin-top:11px;padding-top:9px;border-top:1px solid #1e2d43;color:#475569;font-size:10px;font-family:"JetBrains Mono",Consolas,monospace}
+
+/* 组件树 */
+.tree{font-family:"JetBrains Mono",Consolas,monospace;font-size:12px;line-height:2.05;background:var(--pre-bg);border:1px solid var(--border);border-radius:11px;padding:15px 18px;overflow-x:auto}
+.tree .trow{display:flex;gap:12px;white-space:nowrap}
+.tree .tname{color:var(--accent);font-weight:700}
+.tree .tdir{color:var(--muted);font-family:"Inter","PingFang SC",sans-serif;font-size:11.5px}
+.tree .hi{color:var(--text);font-weight:700}
+.dep-chain{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-top:12px;font-size:11px;font-family:"JetBrains Mono",Consolas,monospace;color:var(--muted)}
+.dep-chain b{color:var(--accent)}
+.dep-chain .da{color:var(--accent);font-family:"Inter",sans-serif;font-weight:700}
+
+/* 决策分支 */
+.dec-root{display:flex;justify-content:center;margin-bottom:0}
+.dec-root span{background:var(--accent-soft);border:1px solid var(--accent-weak);color:var(--accent);padding:9px 20px;border-radius:10px;font-size:12.5px;font-weight:800}
+.dec-root small{font-family:"JetBrains Mono",Consolas,monospace;font-size:10px;opacity:.75;font-weight:600}
+.dec-stem{text-align:center;color:var(--accent);font-size:18px;line-height:1.4}
+.dec-two{display:grid;grid-template-columns:1fr 1fr;gap:12px;position:relative}
+@media(max-width:760px){.dec-two{grid-template-columns:1fr}}
+.dec-side{display:flex;flex-direction:column;align-items:center;padding-top:6px}
+.dec-side .lbl{font-size:10px;font-weight:800;padding:2px 9px;border-radius:20px;background:var(--accent-soft);color:var(--accent);margin-bottom:4px}
+.dec-side .lbl.warn{background:var(--warn-bg);color:#b45309}
+[data-theme="dark"] .dec-side .lbl.warn{color:#fbbf24}
+
+/* 两栏对比 */
+.vs{display:grid;grid-template-columns:1fr 44px 1fr;gap:0;align-items:stretch}
+@media(max-width:760px){.vs{grid-template-columns:1fr}.vs .arr{padding:8px 0}}
+.vs .pane{background:var(--surface-2);border:1px solid var(--border);border-radius:11px;padding:14px}
+.vs .pane h4{margin:0 0 10px;font-size:12.5px;font-weight:800;display:flex;align-items:center;gap:7px}
+.vs .pane h4 span{width:19px;height:19px;border-radius:6px;background:var(--accent);color:#fff;display:grid;place-items:center;font-size:10px}
+.vs .pane.sec h4 span{background:#8b5cf6}
+.vs .cf{padding:7px 10px;border-left:2px solid var(--accent);background:var(--surface);border-radius:0 7px 7px 0;font-family:"JetBrains Mono",Consolas,monospace;font-size:10.5px;line-height:1.7;margin-bottom:6px;color:var(--muted)}
+.vs .pane.sec .cf{border-left-color:#8b5cf6}
+.vs .cf b{color:var(--accent);font-weight:700}.vs .pane.sec .cf b{color:#8b5cf6}
+.vs .cf em{font-style:normal;color:var(--ok);font-weight:700}
+
+/* 系统架构 SVG */
+.arch-svg{width:100%;height:auto;display:block}
+.arch-svg .bx{fill:var(--surface-2);stroke:var(--border)}
+.arch-svg .bx.main{fill:var(--accent-soft);stroke:var(--accent-weak)}
+.arch-svg .bx.core{fill:rgba(139,92,246,.09);stroke:rgba(139,92,246,.35)}
+.arch-svg .tt{font-family:"Inter","PingFang SC",sans-serif;font-size:13px;font-weight:800;fill:var(--text)}
+.arch-svg .ll{font-family:"Inter","PingFang SC",sans-serif;font-size:10.5px;fill:var(--muted)}
+.arch-svg .lb{font-family:"Inter","PingFang SC",sans-serif;font-size:9.5px;fill:var(--muted)}
+.arch-svg .ln{stroke:var(--accent);stroke-width:1.8;fill:none}
+.arch-svg .ln.p{stroke:#8b5cf6}
+.streams{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:16px}
+@media(max-width:760px){.streams{grid-template-columns:1fr}}
+.stream{padding:10px 13px;border-radius:10px;border:1px solid var(--border);background:var(--surface-2);font-size:11px;line-height:1.6;color:var(--muted)}
+.stream b{display:block;font-size:12px;margin-bottom:2px}
+.stream.c1{border-left:3px solid var(--accent)}.stream.c1 b{color:var(--accent)}
+.stream.c2{border-left:3px solid #8b5cf6}.stream.c2 b{color:#8b5cf6}
+.stream.c3{border-left:3px solid var(--ok)}.stream.c3 b{color:var(--ok)}
+</style>
+</head>
+<body>
+<div class="progress" id="progress"></div>
+<header class="topbar">
+  <div class="brand">
+    <button class="btn icon-btn menu-btn" id="menuBtn" title="目录">&#9776;</button>
+    <div class="logo">&#9670;</div>
+    <div>
+      <div class="brand-title">双芯六轴机械臂 · 原理与链路详解</div>
+      <div class="brand-sub">STM32F407 &times; ESP32-S3 &nbsp;·&nbsp; 技术文档</div>
+    </div>
+  </div>
+  <div class="actions">
+    <a class="btn" href="https://github.com/Fawa17/stm32f407-esps3-arm" target="_blank" rel="noopener">GitHub &#8599;</a>
+    <button class="btn icon-btn" id="themeBtn" title="切换明暗主题">&#9791;</button>
+  </div>
+</header>
+<div class="mask" id="mask"></div>
+<div class="layout">
+  <aside class="sidebar" id="sidebar">
+    <div class="toc-label">目 录</div>
+    <nav class="toc"><a href="#sec-1">1. 一句话说清它是什么</a>
+<a href="#sec-2">2. 全局图景</a>
+<a href="#sec-3">3. 硬件与电气</a>
+<a class="sub" href="#sec-3-1">3.1 器件</a>
+<a class="sub" href="#sec-3-2">3.2 引脚表（F407，定稿）</a>
+<a class="sub" href="#sec-3-3">3.3 电气上的三条硬规矩</a>
+<a href="#sec-4">4. 上电到就绪：启动链路</a>
+<a href="#sec-5">5. STM32F407 侧：每个机制怎么运作</a>
+<a class="sub" href="#sec-5-1">5.1 PWM 是怎么产生的</a>
+<a class="sub" href="#sec-5-2">5.2 运动插补：从"目标角"到"每 10ms 的当前角"</a>
+<a class="sub" href="#sec-5-3">5.3 体感：MPU6050 链路</a>
+<a class="sub" href="#sec-5-4">5.4 串口链路（F407 侧）：DMA 收 + 行解析</a>
+<a class="sub" href="#sec-5-5">5.5 IAP：固件怎么被写进去</a>
+<a class="sub" href="#sec-5-6">5.6 备份与回滚：写坏了怎么自救</a>
+<a class="sub" href="#sec-5-7">5.7 看门狗：为什么拆成两个函数</a>
+<a class="sub" href="#sec-5-8">5.8 OLED 状态屏</a>
+<a class="sub" href="#sec-5-9">5.9 参数持久化</a>
+<a href="#sec-6">6. 升级链路一：给 F407 换固件（网页一键）</a>
+<a href="#sec-7">7. ESP32-S3 侧：分层与机制</a>
+<a class="sub" href="#sec-7-1">7.1 组件划分（为什么这么分）</a>
+<a class="sub" href="#sec-7-2">7.2 串口协议层（<code>stm32_link.c</code>）</a>
+<a class="sub" href="#sec-7-3">7.3 状态与运动模型层（<code>arm_state.c</code>）</a>
+<a class="sub" href="#sec-7-4">7.4 IK 层（<code>arm_ik.h</code>，纯头文件）</a>
+<a class="sub" href="#sec-7-5">7.5 网络层（<code>arm_net</code>）</a>
+<a class="sub" href="#sec-7-6">7.6 Web 层（<code>arm_web</code>）</a>
+<a class="sub" href="#sec-7-7">7.7 S3 的任务与资源</a>
+<a href="#sec-8">8. 双芯协议逐条</a>
+<a href="#sec-9">9. 一次点击的完整路径（运动学链路）</a>
+<a href="#sec-10">10. 技术点索引（"这个技术用在哪、为什么"）</a>
+<a href="#sec-11">11. 排障地图（现象 → 先查什么）</a>
+<a href="#sec-12">12. 代码阅读顺序</a>
+<a href="#sec-13">13. 参数速查</a>
+<a class="sub" href="#sec-13-1">F407</a>
+<a class="sub" href="#sec-13-2">ESP32-S3</a>
+<a href="#sec-14">14. 现状与已知限制</a></nav>
+  </aside>
+  <main class="content" id="content">
+<h1>双芯六轴机械臂 · 原理与链路详解</h1>
+<p>这份文档按"一条数据怎么走完全程"来组织，而不是按文件列表。目标读者是：过几个月回来看代码的自己，以及需要在这个项目上继续加功能的人。</p>
+<p>阅读顺序建议：先看第 2 节拿到全景，再按你要弄清楚的那条链路跳（比如"网页点一下，舵机为什么会动"看第 9 节；"固件怎么升上去的、写坏了怎么自救"看第 5.5、5.6、6.8 节）。</p>
+<ul><li>下位机：<code>C:\STM32\smart hand</code>（STM32F407VET6 / FreeRTOS / HAL / Keil MDK）</li><li>上位机：<code>C:\STM32\hand_s3</code>（ESP32-S3 / ESP-IDF 5.5.5 / 纯 C）</li><li>仓库：<code>https://github.com/Fawa17/stm32f407-esps3-arm</code></li></ul>
+<hr>
+<h2 id="sec-1">1. 一句话说清它是什么</h2>
+<p>浏览器打开 ESP32-S3 的网页，点一下/输一个坐标/拖一根滑条，ESP32-S3 把命令走串口发给 STM32F407，F407 把"角度"换算成"PWM 脉宽"驱动六个模拟舵机；反过来 F407 每秒把姿态、命令计数、存活状态回给 S3，网页上就能看到真实状态。F407 还负责固件升级（IAP）和"新固件起不来就自动回滚"。S3 还负责两件事：给网页当服务器、给 F407 当固件搬运工。</p>
+<p><strong>为什么是两颗芯片</strong>：F407 要稳（60~200Hz 的控制节拍不能被网络打断），S3 要连网（WiFi 协议栈很吃 CPU 和 RAM）。把网络和运动分开，任何一边卡死都不至于把机械臂带跑。</p>
+<hr>
+<h2 id="sec-2">2. 全局图景</h2>
+<div class="figure">
+<div class="fig-cap">全局图景 · 三条独立信息流<span class="tag">Browser → ESP32-S3 → STM32F407</span></div>
+<svg class="arch-svg" viewBox="0 0 900 480" role="img" aria-label="系统架构图：浏览器经 ESP32-S3 连接 STM32F407，再驱动舵机、Flash 与 OLED">
+<defs>
+  <marker id="ah" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0,0 L9,4 L0,8 Z" fill="var(--accent)"/></marker>
+  <marker id="ap" markerWidth="9" markerHeight="8" refX="8" refY="4" orient="auto"><path d="M0,0 L9,4 L0,8 Z" fill="#8b5cf6"/></marker>
+</defs>
+<!-- 顶部设备 -->
+<rect class="bx" x="18" y="62" width="168" height="64" rx="11"/>
+<text class="tt" x="102" y="88" text-anchor="middle">手机 / 电脑</text>
+<text class="ll" x="102" y="107" text-anchor="middle">浏览器界面</text>
+
+<rect class="bx main" x="318" y="28" width="264" height="132" rx="13"/>
+<text class="tt" x="450" y="56" text-anchor="middle">ESP32-S3 · 上位机</text>
+<text class="ll" x="450" y="82" text-anchor="middle">HTTP 服务器 &nbsp;·&nbsp; WiFi 协议栈</text>
+<text class="ll" x="450" y="105" text-anchor="middle">运动 / 状态模型 · IK 求解</text>
+<text class="ll" x="450" y="128" text-anchor="middle">ACK / 重发 / UDP 发现</text>
+
+<rect class="bx" x="714" y="62" width="168" height="64" rx="11"/>
+<text class="tt" x="798" y="88" text-anchor="middle">WiFi 热点</text>
+<text class="ll" x="798" y="107" text-anchor="middle">STA / AP 回退</text>
+
+<!-- F407 -->
+<rect class="bx core" x="318" y="216" width="264" height="120" rx="13"/>
+<text class="tt" x="450" y="244" text-anchor="middle">STM32F407 · 下位机</text>
+<text class="ll" x="450" y="270" text-anchor="middle">① 行解析 → 目标角</text>
+<text class="ll" x="450" y="292" text-anchor="middle">② 10ms 插补 → S 曲线</text>
+<text class="ll" x="450" y="314" text-anchor="middle">③ 角度 → PWM 脉宽</text>
+
+<!-- 外设 -->
+<rect class="bx" x="18" y="390" width="238" height="72" rx="11"/>
+<text class="tt" x="137" y="417" text-anchor="middle">6× MG996R 舵机</text>
+<text class="ll" x="137" y="438" text-anchor="middle">底座 / 大臂 / 小臂 / 腕 / 爪</text>
+
+<rect class="bx" x="331" y="390" width="238" height="72" rx="11"/>
+<text class="tt" x="450" y="417" text-anchor="middle">W25Q16 · SPI2</text>
+<text class="ll" x="450" y="438" text-anchor="middle">标定参数 + 固件备份</text>
+
+<rect class="bx" x="644" y="390" width="238" height="72" rx="11"/>
+<text class="tt" x="763" y="417" text-anchor="middle">OLED · I2C1</text>
+<text class="ll" x="763" y="438" text-anchor="middle">现场状态屏</text>
+
+<!-- 连线 -->
+<line class="ln" x1="188" y1="94" x2="312" y2="94" marker-end="url(#ah)"/>
+<text class="lb" x="250" y="84" text-anchor="middle">点网页 / 拖滑条</text>
+<line class="ln" x1="712" y1="94" x2="588" y2="94" marker-end="url(#ah)"/>
+<text class="lb" x="650" y="84" text-anchor="middle">HTTP GET / POST</text>
+<line class="ln p" x1="450" y1="162" x2="450" y2="210" marker-end="url(#ap)"/>
+<text class="lb" x="462" y="190">UART1 115200 · 文本行协议</text>
+<line class="ln p" x1="396" y1="338" x2="190" y2="384" marker-end="url(#ap)"/>
+<text class="lb" x="216" y="356">TIM2 / TIM3 PWM</text>
+<line class="ln p" x1="450" y1="338" x2="450" y2="384" marker-end="url(#ap)"/>
+<text class="lb" x="462" y="368">SPI2</text>
+<line class="ln p" x1="504" y1="338" x2="710" y2="384" marker-end="url(#ap)"/>
+<text class="lb" x="654" y="356">I2C2（MPU6050）</text>
+</svg>
+<div class="streams">
+  <div class="stream c1"><b>① 控制流</b>网页 → S3 → 串口 → F407 → PWM，链路短、要快</div>
+  <div class="stream c2"><b>② 状态流</b>F407 每秒信标 + 周期状态 → S3 → <code>/api/state</code></div>
+  <div class="stream c3"><b>③ 维护流</b>OTA / IAP / 掉电回滚，链路长、要能自愈</div>
+</div>
+</div>
+<p>三条独立的信息流，互相不阻塞：</p>
+<ol><li><strong>控制流</strong>：网页 → S3 → 串口 → F407 → PWM。链路短、要快。</li><li><strong>状态流</strong>：F407 每秒自发信标 + 每 1s 周期状态；S3 解析后存进 <code>s_angles</code>，网页轮询 <code>/api/state</code> 取。</li><li><strong>维护流</strong>：网页 <code>/update</code>（升 S3）、<code>/update_stm32</code>（升 F407）、F407 掉电回滚。链路长、要能中断后自愈。</li></ol>
+<hr>
+<h2 id="sec-3">3. 硬件与电气</h2>
+<h3 id="sec-3-1">3.1 器件</h3>
+<table><thead><tr><th>器件</th><th>型号</th><th>接在哪</th><th>作用</th></tr></thead><tbody><tr><td>主控（下位）</td><td>STM32F407VET6 / LQFP100 / 168MHz</td><td>—</td><td>运动控制、IAP、看门狗</td></tr><tr><td>主控（上位）</td><td>ESP32-S3 / 16MB Flash / 8MB PSRAM</td><td>—</td><td>网页、WiFi、IK、OTA</td></tr><tr><td>舵机</td><td>MG996R ×6（模拟舵机）</td><td>TIM2_CH1..4、TIM3_CH1/2</td><td>六轴</td></tr><tr><td>姿态传感器</td><td>MPU6050</td><td>I2C2：PB10=SCL、PB11=SDA，100kHz</td><td>体感控制</td></tr><tr><td>状态屏</td><td>SSD1306 0.96" 128×64</td><td>I2C1：PB6=SCL、PB7=SDA，400kHz</td><td>现场看状态</td></tr><tr><td>参数/备份 Flash</td><td>W25Q16（2MB）</td><td>SPI2：PB13=SCK、PB14=MISO、PB15=MOSI、PB12=CS，10.5MHz</td><td>标定表、速度、固件备份</td></tr><tr><td>串口桥</td><td>直连 3.3V TTL</td><td>F407 PA9(TX)/PA10(RX) ↔ S3 GPIO17(TX)/GPIO18(RX)</td><td>双芯通信</td></tr></tbody></table>
+<h3 id="sec-3-2">3.2 引脚表（F407，定稿）</h3>
+<table><thead><tr><th>轴</th><th>功能</th><th>引脚</th><th>定时器通道</th></tr></thead><tbody><tr><td>0</td><td>底座旋转</td><td>PA0</td><td>TIM2_CH1</td></tr><tr><td>1</td><td>大臂俯仰</td><td>PA1</td><td>TIM2_CH2</td></tr><tr><td>2</td><td>小臂俯仰</td><td>PA2</td><td>TIM2_CH3</td></tr><tr><td>3</td><td>腕部俯仰</td><td>PA3</td><td>TIM2_CH4</td></tr><tr><td>4</td><td>腕部旋转</td><td>PA6</td><td>TIM3_CH1</td></tr><tr><td>5</td><td>夹爪开合</td><td>PA7</td><td>TIM3_CH2</td></tr></tbody></table>
+<h3 id="sec-3-3">3.3 电气上的三条硬规矩</h3>
+<ol><li><strong>共地</strong>：S3、F407、舵机电源必须共地，否则串口偶尔收到乱码、舵机偶尔抖。</li><li><strong>舵机电源独立</strong>：6 个 MG996R 同时启动能拉到 5~6A。逻辑电源和舵机电源分开，舵机侧并大电容。</li><li><strong>PA10 上拉</strong>：<code>NetLink_Init()</code> 里把 RX 配成上拉（<code>GPIO_PULLUP</code>），S3 没上电时不会收到一堆噪声字节被当成命令。</li></ol>
+<hr>
+<h2 id="sec-4">4. 上电到就绪：启动链路</h2>
+<div class="figure">
+<div class="fig-cap">启动链路 · 从上电到就绪<span class="tag">Bootloader → main() → FreeRTOS</span></div>
+<div class="boot-grid">
+  <div class="boot-card">
+    <div class="bc-h"><span class="bc-i">1</span>Bootloader<small>0x08000000</small></div>
+    <ol class="bc-list">
+      <li>查元数据 <code>PENDING</code>：有 → 从暂存区 <code>0x08040000</code> 搬到应用区 <code>0x08010000</code>，写 <code>DONE</code></li>
+      <li>查应用 <code>SEAL</code> 盖章：有 → 清元数据；无 → 数 BOOK 槽</li>
+      <li>连续 3 次无章 + W25Q16 有备份 → 回滚一次，标 <code>RESTORED</code></li>
+      <li>写 BOOK 记一次启动 → 跳应用</li>
+    </ol>
+  </div>
+  <div class="boot-card">
+    <div class="bc-h"><span class="bc-i">2</span>应用 main()<small>0x08010000</small></div>
+    <div class="bc-steps">
+      <div class="bc-step"><b>01</b><span><strong>SCB-&gt;VTOR</strong> = 0x08010000，必须在 HAL_Init 之前</span></div>
+      <div class="bc-step"><b>02</b><span><strong>HAL_Init</strong> / 时钟 HSE 8MHz → 168MHz</span></div>
+      <div class="bc-step"><b>03</b><span><strong>外设</strong> GPIO / TIM2 / TIM3 / I2C1 / I2C2 / USART</span></div>
+      <div class="bc-step"><b>04</b><span><strong>NetLink_Init</strong> 先开串口，回中位期间命令不丢</span></div>
+      <div class="bc-step"><b>05</b><span><strong>OLED_Init</strong> 屏没接不影响</span></div>
+      <div class="bc-step"><b>06</b><span><strong>Param_Init</strong> 从 W25Q16 读标定 / 速度</span></div>
+      <div class="bc-step"><b>07</b><span><strong>Backup_Init</strong> 读备份头，决定能否回滚</span></div>
+      <div class="bc-step"><b>08</b><span><strong>RobotArm_Init</strong> 六路 PWM 软启动 + 6 秒回中位</span></div>
+      <div class="bc-step"><b>09</b><span><strong>MPU6050_GestureInit</strong> 没接则每秒重试</span></div>
+      <div class="bc-step"><b>10</b><span><strong>osKernelStart</strong> 五个任务开始调度</span></div>
+    </div>
+  </div>
+  <div class="boot-card">
+    <div class="bc-h"><span class="bc-i">3</span>FreeRTOS<small>5 tasks</small></div>
+    <div class="task-row"><b>armTask</b><span>10 ms</span></div>
+    <div class="task-row"><b>gestureTask</b><span>20 ms</span></div>
+    <div class="task-row"><b>netTask</b><span>5 ms</span></div>
+    <div class="task-row"><b>oledTask</b><span>100 ms</span></div>
+    <div class="task-row"><b>wdTask</b><span>200 ms</span></div>
+    <div class="bc-note">跑满约 3 秒 → <b>Backup_Healthy()</b> 写 SEAL，并把当前镜像存入 W25Q16</div>
+  </div>
+</div>
+<div class="fig-note">盖章是反证逻辑：正向检测固件是否"活着"不可靠，只有真正跑起来之后主动写 SEAL 才算数；连续 3 次没盖章才判定起不来。</div>
+</div>
+<p><strong>为什么"盖章"是反向的</strong>：判断"新固件能不能用"，正向检测（看版本号、看心跳）都不可靠——固件可能刚好死在检测之前。所以用反证：应用必须在<strong>真正跑起来之后</strong>主动写一个 <code>SEAL</code> 字；Bootloader 下次上电看到 SEAL 就清零计数器，看不到就 +1。连续 3 次 = 它确实起不来。</p>
+<hr>
+<h2 id="sec-5">5. STM32F407 侧：每个机制怎么运作</h2>
+<h3 id="sec-5-1">5.1 PWM 是怎么产生的</h3>
+<p>时钟链：HSE 8MHz → PLL → SYSCLK 168MHz → APB1 = 42MHz → <strong>APB1 定时器时钟 = 84MHz</strong>（APB1 分频不为 1，定时器时钟翻倍）。</p>
+<div class="figure">
+<div class="fig-cap">PWM 时钟链 · 20ms 周期 / 50Hz / 0.5µs 一格<span class="tag">TIM2 / TIM3 · 六路舵机</span></div>
+<div class="flow">
+  <div class="node"><div class="nt">HSE 晶振</div><div class="nd">8 MHz 外部时钟</div></div>
+  <div class="arr"><span class="al">PLL 倍频</span><span class="as ar-h">→</span><span class="as ar-v">↓</span></div>
+  <div class="node"><div class="nt">SYSCLK</div><div class="nd">168 MHz</div></div>
+  <div class="arr"><span class="al">APB1 分频</span><span class="as ar-h">→</span><span class="as ar-v">↓</span></div>
+  <div class="node"><div class="nt">APB1</div><div class="nd">42 MHz</div></div>
+  <div class="arr"><span class="al">分频≠1 → 翻倍</span><span class="as ar-h">→</span><span class="as ar-v">↓</span></div>
+  <div class="node primary"><div class="nt">定时器时钟</div><div class="nd"><b>84 MHz</b></div></div>
+</div>
+<div class="cards c4" style="margin-top:14px">
+  <div class="card"><div class="ct"><span class="dot"></span>最小时间格</div><div class="cd"><code>SERVO_TICK_NS = 500</code><br>一格 0.5 µs</div></div>
+  <div class="card"><div class="ct"><span class="dot"></span>预分频</div><div class="cd"><code>SERVO_PSC = 41</code><br>84MHz × 0.5µs − 1 → 2MHz</div></div>
+  <div class="card"><div class="ct"><span class="dot"></span>自动重装载</div><div class="cd"><code>SERVO_ARR = 39999</code><br>20ms / 0.5µs − 1</div></div>
+  <div class="card primary"><div class="ct"><span class="dot"></span>脉宽寄存器</div><div class="cd"><code>CCR = 脉宽µs × 2</code><br>1500µs → 3000 ticks</div></div>
+</div>
+<div class="formula-strip">SERVO_MIN / MAX = <em>500 / 2500 µs</em> &nbsp;·&nbsp; TICKS = <em>1000 / 5000</em> &nbsp;·&nbsp; 写死防止机械顶死 &nbsp;·&nbsp; 死区 4 ticks（≈0.18°）&nbsp;·&nbsp; 插补节拍 10ms</div>
+<div class="fig-note warn">EGR = UG 必须写在 6 路 CCR 全部写完之后，否则第一帧用旧 PSC/ARR，脉宽会变成 750µs 或 3000µs，上电瞬间六舵机猛抽。</div>
+</div>
+<table><thead><tr><th>宏</th><th>值</th><th>含义</th></tr></thead><tbody><tr><td><code>SERVO_MIN_US</code> / <code>SERVO_MAX_US</code></td><td>500 / 2500</td><td>舵机行程两端，写死防止机械顶死堵转</td></tr><tr><td><code>SERVO_MIN_TICKS</code> / <code>SERVO_MAX_TICKS</code></td><td>1000 / 5000</td><td>对应 0.5µs 计数</td></tr><tr><td><code>SERVO_WRITE_DEADBAND_TICKS</code></td><td>4</td><td>死区：变化小于 2µs（≈0.18°）就不重写 CCR，避免到位后持续嗡响</td></tr><tr><td><code>ROBOTARM_TICK_MS</code></td><td>10</td><td>插补节拍，100Hz</td></tr></tbody></table>
+<p>三个容易踩的点，代码里都有注释：</p>
+<ol><li><strong><code>EGR = UG</code> 必须写在 6 路 CCR 都写完之后</strong>。UG 会把预装载值一次性锁进影子寄存器；写早了，第一帧会用旧 PSC/ARR，脉宽变成 750µs 或 3000µs，上电瞬间六个舵机猛抽。</li><li><strong>首帧脉宽</strong>：启动时先算好 6 路 CCR，再统一使能，不能"边使能边算"。</li><li><strong><code>Servo_Write_deg</code> 里有硬钳位</strong>：任何路径算出的角度都要过 <code>ClampDeg()</code>/<code>ClampDegF()</code>，防止软件 bug 把脉宽写到 2500µs 以外把舵机顶死。</li></ol>
+<h3 id="sec-5-2">5.2 运动插补：从"目标角"到"每 10ms 的当前角"</h3>
+<p>状态是六个浮点：<code>s_pos[]</code>（当前）、<code>s_target[]</code>（目标）、<code>s_vel[]</code>、<code>s_acc[]</code>。<code>armTask</code> 每 10ms 调一次 <code>RobotArm_Update()</code>：</p>
+<ul><li>每个轴按 <code>s_speed[]</code>（默认 90°/s）和 <code>s_accel[]</code>（默认 400°/s²）做梯形/S 曲线逼近；</li><li>S 曲线用 <code>ROBOTARM_JERK_STEPS</code>（6）级加加速度分段，把启动/停止的冲击摊开；</li><li><strong>软限位</strong>：<code>ROBOTARM_SOFT_ZONE_DEG=12</code>、<code>ROBOTARM_SOFT_PCT=30</code> —— 离 0°/180° 最后 12° 范围内速度降到 30%，给机械结构留缓冲；</li><li>到位判断：<code>RobotArm_TargetReached()</code> 全轴误差 &lt; 阈值；<code>RobotArm_WaitReached(ms)</code> 是阻塞版（备份落盘前后用）。</li></ul>
+<p>两种目标设置方式：</p>
+<ul><li><code>RobotArm_SetTargetsF()</code>：按轴速度各走各的（正常姿势控制）；</li><li><code>RobotArm_SetTargetsTimedF(deg, ms)</code>：<strong>所有轴在 ms 内同时到位</strong>（慢的轴限速，快的轴跟着慢），直线插补和"回停放位"用它，避免手臂走成折线。</li></ul>
+<h3 id="sec-5-3">5.3 体感：MPU6050 链路</h3>
+<div class="figure">
+<div class="fig-cap">体感链路 · MPU6050 → 关节角<span class="tag">I2C2 · 100kHz</span></div>
+<div class="flow">
+  <div class="node"><div class="nt">① 读原始数据</div><div class="nd">I2C2 加速度 + 角速度</div></div>
+  <div class="arr"><span class="al">dt</span><span class="as ar-h">→</span><span class="as ar-v">↓</span></div>
+  <div class="node primary"><div class="nt">② 互补滤波</div><div class="nd">陀螺短时准，加速度长时准</div></div>
+  <div class="arr"><span class="as ar-h">→</span><span class="as ar-v">↓</span></div>
+  <div class="node"><div class="nt">③ 减中立位</div><div class="nd">GetRelativeAttitude()</div></div>
+  <div class="arr"><span class="as ar-h">→</span><span class="as ar-v">↓</span></div>
+  <div class="node"><div class="nt">④ 摇一摇</div><div class="nd">Shake_Detect() 重捕获基准</div></div>
+  <div class="arr"><span class="as ar-h">→</span><span class="as ar-v">↓</span></div>
+  <div class="node green"><div class="nt">⑤ 映射到关节</div><div class="nd">Map_Joint(delta, gain, min, max)</div></div>
+</div>
+<div class="formula-strip">angle = <em>0.98</em> × (angle + gyro × dt) + <em>0.02</em> × accel_angle</div>
+<div class="cards c3" style="margin-top:12px">
+  <div class="card"><div class="ct"><span class="dot"></span>轴向别写反</div><div class="cd"><code>roll 用 gx</code>、<code>pitch 用 gy</code>；早期写反手臂会往反方向倒</div></div>
+  <div class="card"><div class="ct"><span class="dot"></span>滤波状态</div><div class="cd">文件级 <code>static</code>，不能放调用者临时结构体</div></div>
+  <div class="card"><div class="ct"><span class="dot"></span>总线隔离</div><div class="cd">OLED 只读缓存值，绝不在显示任务里读 I2C2</div></div>
+</div>
+</div>
+<p>关键设计：</p>
+<ul><li><strong>roll 用 gx、pitch 用 gy</strong>（早期写反过，手臂会往反方向倒）；</li><li>滤波状态是文件级 <code>static</code>，不能放调用者的临时结构体（早期放错过，角度全是乱的）；</li><li><code>MPU6050_GestureInit()</code> 会做零偏校准 + 捕获中立位，<strong>期间要静止</strong>；没接传感器就每秒重试，此时网络控制照常可用；</li><li><code>OLED.c</code> 只读<strong>缓存值</strong>（<code>MPU6050_GetCachedAttitude</code>），绝不在 OLED 任务里读 I2C2，否则和 gestureTask 抢总线。</li></ul>
+<h3 id="sec-5-4">5.4 串口链路（F407 侧）：DMA 收 + 行解析</h3>
+<p><strong>收</strong>：USART1 配成异步 115200，RX 接 DMA2_Stream2/Channel4，<strong>循环模式</strong> 512 字节环形缓冲，直接写寄存器（不依赖 CubeMX 的 DMA 配置，避免重新生成被冲掉）。</p>
+<p><code>NetLink_Poll()</code>（netTask 5ms 一次）：</p>
+<div class="figure">
+<div class="fig-cap">串口接收 · DMA 循环缓冲 + 行解析<span class="tag">USART1 · 115200 · netTask 5ms</span></div>
+<div class="flow">
+  <div class="node"><div class="nt">USART1 RX</div><div class="nd">PA10 上拉，防噪声误触发</div></div>
+  <div class="arr"><span class="al">循环模式</span><span class="as ar-h">→</span><span class="as ar-v">↓</span></div>
+  <div class="node primary"><div class="nt">DMA2_Stream2 / Ch4</div><div class="nd">512 字节环形缓冲，直接写寄存器</div></div>
+  <div class="arr"><span class="as ar-h">→</span><span class="as ar-v">↓</span></div>
+  <div class="node"><div class="nt">NetLink_Poll()</div><div class="nd">读指针追 DMA 写指针，逐字节处理</div></div>
+</div>
+<div class="formula-strip">pos = <em>512 − DMA2_Stream2-&gt;NDTR</em> &nbsp;&nbsp; while (读指针 != pos) { 取一个字节; 处理 }</div>
+<div class="cards c3" style="margin-top:12px">
+  <div class="card green"><div class="ct"><span class="dot"></span>收到 <code>
+</code></div><div class="cd">一行结束 → <code>Net_HandleLine(line)</code></div></div>
+  <div class="card"><div class="ct"><span class="dot"></span>收到 <code></code></div><div class="cd">忽略，兼容 CRLF 上报格式</div></div>
+  <div class="card warn"><div class="ct"><span class="dot"></span>其他字节</div><div class="cd">存入 <code>s_line[]</code>；超过 <code>NET_LINE_MAX</code> 整行丢弃并计 err</div></div>
+</div>
+<div class="fig-note">升级期间只认 U/W/E，其余命令一律回 ERR；另外不管上位机有没有发 H,1，每秒都会主动发一次 VR 版本 + 状态信标，排查串口通不通先看这个。</div>
+</div>
+<p><strong>命令表</strong>（<code>Net_HandleLine</code>，大小写都认，行首 <code>#</code> 可选）：</p>
+<table><thead><tr><th>命令</th><th>格式</th><th>行为</th></tr></thead><tbody><tr><td><code>P</code></td><td><code>P,a0,a1,a2,a3,a4,a5[,ms]</code></td><td>六轴目标角，允许小数；带 ms 走 Timed 模式</td></tr><tr><td><code>M</code></td><td><code>M,0|1</code></td><td>0=体感模式，1=网络模式</td></tr><tr><td><code>G</code></td><td><code>G,0|1</code></td><td>夹爪 张开/闭合</td></tr><tr><td><code>C</code></td><td><code>C,&lt;axis&gt;,&lt;tmin&gt;,&lt;tmax&gt;</code></td><td>单轴两点标定（存 W25Q16）</td></tr><tr><td><code>S</code></td><td><code>S</code></td><td>急停（速度清零、停在当前角）</td></tr><tr><td><code>Q</code></td><td><code>Q</code></td><td>查询 → 回 <code>VR,&lt;固件版本&gt;</code></td></tr><tr><td><code>H</code></td><td><code>H,0|1</code></td><td>周期状态回传开/关</td></tr><tr><td><code>U/W/E</code></td><td><code>U,&lt;size&gt;,&lt;crc&gt;</code> / <code>W,&lt;off&gt;,&lt;hex&gt;</code> / <code>E,&lt;crc&gt;</code></td><td>IAP 三段</td></tr></tbody></table>
+<p><strong>回</strong>：<code>OK</code> / <code>ERR</code> / <code>ST,&lt;mode&gt;,&lt;6角度&gt;</code> / <code>ST2,...</code>（0.1° 精度）/ <code>HB,...</code> / <code>VR,&lt;ver&gt;</code>。</p>
+<p>两个防呆：</p>
+<ul><li><strong>升级期间只认 U/W/E</strong>：<code>IAP_Active()</code> 为真时其它命令一律回 <code>ERR</code>，不让机械臂在写 Flash 时被指令带走；</li><li><strong>自发信标</strong>：不管上位机有没有发 <code>H,1</code>，<code>NetLink_Poll()</code> 每秒主动发一次 <code>VR,&lt;版本&gt;</code> + 一帧状态。排查"串口通不通"时，先看有没有这个信标，比等上位机轮询快得多。</li></ul>
+<h3 id="sec-5-5">5.5 IAP：固件怎么被写进去</h3>
+<p>Flash 分区（F407VE 512KB）：</p>
+<table><thead><tr><th>区域</th><th>起始</th><th>大小</th><th>说明</th></tr></thead><tbody><tr><td>Bootloader</td><td><code>0x08000000</code></td><td>32KB（sector 0/1）</td><td>只做搬运、判断、跳转</td></tr><tr><td>应用</td><td><code>0x08010000</code></td><td>192KB（sector 4/5）</td><td>正常固件</td></tr><tr><td>暂存</td><td><code>0x08040000</code></td><td>128KB（sector 6）</td><td>新固件先写这里</td></tr><tr><td>元数据</td><td><code>0x08060000</code></td><td>128KB（sector 7，只用前几十字节）</td><td>安装标记 / BOOK / SEAL</td></tr></tbody></table>
+<p>三段协议的顺序是有讲究的：</p>
+<div class="figure">
+<div class="fig-cap">IAP 三段协议 · 固件写入顺序<span class="tag">暂存 0x08040000 → 应用 0x08010000</span></div>
+<div class="tl">
+  <div class="tl-item">
+    <div class="tl-h"><span class="chip">U</span> 开场 &nbsp;<span class="muted">U,&lt;size&gt;,&lt;crc&gt;</span></div>
+    <div class="tl-b">校验镜像大小 / 擦除暂存区 → 回 <code>OK</code></div>
+  </div>
+  <div class="tl-item">
+    <div class="tl-h"><span class="chip">W</span> 分帧写入 &nbsp;<span class="muted">W,&lt;off&gt;,&lt;hex&gt;</span></div>
+    <div class="tl-b">hex 解码 → 编程到 暂存区 + off → 回 <code>OK</code>；每帧 48 字节</div>
+  </div>
+  <div class="tl-item">
+    <div class="tl-h"><span class="chip">E</span> 结束 &nbsp;<span class="muted">E,&lt;crc&gt;</span></div>
+    <div class="tl-b">校验整镜像 CRC32 → 写元数据 <code>PENDING</code> → 回 <code>OK</code> → 重启</div>
+  </div>
+  <div class="tl-item purple">
+    <div class="tl-h">Bootloader 搬运</div>
+    <div class="tl-b">看到 PENDING → 擦应用区 → 逐字搬 暂存 → 应用 → 写 <code>DONE</code></div>
+  </div>
+</div>
+<div class="cards c3" style="margin-top:14px">
+  <div class="card"><div class="ct"><span class="dot"></span>CRC32 与 zlib 一致</div><div class="cd">多项式 <code>0xEDB88320</code>，上位机 Python <code>zlib.crc32</code> 直接对上</div></div>
+  <div class="card"><div class="ct"><span class="dot"></span>1→0 编程技巧</div><div class="cd"><code>PENDING=1 → DONE=0</code> 只编程一次，写在同一个字的不同 bit</div></div>
+  <div class="card warn"><div class="ct"><span class="dot"></span>30 秒超时退出</div><div class="cd"><code>IAP_Tick()</code> 防网页崩掉后机械臂永远不响应运动命令</div></div>
+</div>
+</div>
+<ul><li><strong>CRC32 与 zlib 一致</strong>（多项式 0xEDB88320，初值/终值取反），上位机用 Python <code>zlib.crc32</code> 能直接对上；</li><li><code>META_PENDING=1</code> → <code>DONE=0</code> 只需要<strong>一次编程</strong>（Flash 只能 1→0），所以写在同一个字的不同 bit 上；</li><li><code>IAP_Tick()</code> 是看门狗式的超时退出：<code>IAP_Begin()</code> 记下 <code>s_last_ms</code>，每收到 U/W/E 就 <code>IAP_Touch()</code>；30 秒没动静自动退出维护模式（防止网页崩了以后机械臂永远不响应运动命令）。<strong>踩过的坑</strong>：<code>IAP_Begin()</code> 漏了 <code>s_last_ms = HAL_GetTick()</code>，导致 <code>IAP_Tick()</code> 第一次就把会话清掉，所有 <code>W</code> 都回 ERR。</li></ul>
+<h3 id="sec-5-6">5.6 备份与回滚：写坏了怎么自救</h3>
+<p>W25Q16 两块区域：</p>
+<table><thead><tr><th>地址</th><th>内容</th><th>说明</th></tr></thead><tbody><tr><td><code>0x001000</code></td><td>备份头 <code>{magic "BAK1", size, crc, tag, ...}</code></td><td><strong>最后写</strong></td></tr><tr><td><code>0x002000</code></td><td>镜像本体（≤192KB）</td><td><strong>先写</strong></td></tr></tbody></table>
+<p>顺序不能反：先写镜像再写头。中途掉电最多是"头旧身新"，下次校验对不上就当没有备份；反过来会出现"头新身旧"，回滚进去就是一堆垃圾。</p>
+<p>判定逻辑（Bootloader）：</p>
+<div class="figure">
+<div class="fig-cap">备份与回滚判定 · 写坏了怎么自救<span class="tag">W25Q16 · 头 0x001000 / 镜像 0x002000</span></div>
+<div class="dec-root"><span>读 SEAL <small>0x08060030</small></span></div>
+<div class="dec-stem">↓</div>
+<div class="dec-two">
+  <div>
+    <div class="dec-side"><span class="lbl">有章</span><span style="color:var(--muted);font-size:10px">上次确实跑起来了</span></div>
+    <div class="card green">
+      <div class="ct"><span class="dot"></span>正常启动</div>
+      <div class="cd">清元数据（BOOK / SEAL 全清），直接跳应用。<br><code>Backup_Healthy()</code> 满 3 秒且手臂已回中位才盖章。</div>
+    </div>
+  </div>
+  <div>
+    <div class="dec-side"><span class="lbl warn">无章</span><span style="color:var(--muted);font-size:10px">可能死在盖章之前</span></div>
+    <div class="card warn">
+      <div class="ct"><span class="dot"></span>数 BOOK 槽 <small style="font-weight:500;color:var(--muted)">0x08060010 起，每次上电占一个</small></div>
+      <div class="cd">
+        <b>&lt; 3</b> → 只记一次 BOOK，跳应用再试<br>
+        <b>≥ 3 且 state ≠ RESTORED</b> → 读 W25Q16 头 → 校验 size / crc → 擦应用区 → 搬回 → 写 <code>RESTORED</code> → 跳转
+      </div>
+    </div>
+  </div>
+</div>
+<div class="fig-note"><b>RESTORED = 只回滚一次</b>：回滚后如果还是起不来不再无限回滚，避免反复回滚进同一个坏镜像把板子锁死。写盘顺序必须是先写镜像、后写头，掉电最多出现"头旧身新"。</div>
+</div>
+<p><code>RESTORED</code> 的作用是<strong>只回滚一次</strong>：回滚后如果还是起不来，不再无限回滚（防止回滚进同样坏的镜像，把板子锁死）。</p>
+<p>印章（SEAL）由应用写：<code>Backup_Healthy()</code> 在启动满 3 秒、且 <code>RobotArm_TargetReached()</code>（手臂已回中位，说明 PWM/I2C/任务都正常）之后，先写 <code>SEAL</code>，再把当前镜像存进 W25Q16（size+crc 一致就跳过，正常启动零开销）。</p>
+<p><strong>真机验证过一次</strong>：我用 64 字节垃圾发 <code>E</code> 结束，把应用区写坏；用户断电三次，第四次上电自动从 W25Q16 恢复。</p>
+<h3 id="sec-5-7">5.7 看门狗：为什么拆成两个函数</h3>
+<p>IWDG 配 <code>PR=4 / RLR=3000</code> ≈ 6 秒超时。四个任务（arm/gesture/net/oled）每跑完一圈调用 <code>Watchdog_KeepAlive(id)</code>，用<strong>事件组</strong>置位（早期是手写时间戳数组 + tick 回绕比较，容易错）。</p>
+<p>wdTask 每 200ms 调 <code>Watchdog_Commit()</code>：<code>WD_ALL_BITS</code> 全置位才清位 + 喂狗；不齐就保持原样，让 IWDG 到点复位。</p>
+<p><code>Watchdog_FeedRaw()</code> 是另一条路：<strong>只写 IWDG-&gt;KR，不动心跳位</strong>。给擦扇区（<code>IAP.c</code>）、写备份（<code>Backup.c</code>）这种长时间阻塞的代码用——它们本来就不在任务调度里跑，喂一口狗不代表"所有任务都活过一轮"。</p>
+<blockquote><p>踩过的坑：早期两个动作合成一个 <code>Watchdog_Feed()</code>，备份写盘时"喂狗"顺手把心跳位清了，等于给卡死的任务发了一张免死金牌。审计时发现并拆开。</p></blockquote>
+<h3 id="sec-5-8">5.8 OLED 状态屏</h3>
+<p>I2C1（PB6/PB7，400kHz），SSD1306，地址 <code>0x78/0x7A</code> 自适应（不同模块 ADDR 脚电平不同），带 SH1106 兼容开关。字库 5×7，<code>oled_font.h</code> 由 <code>tools/gen_font.ps1</code> 生成（<strong>不要手改</strong>，文件里有 clang-format off 保护列对齐）。</p>
+<p><code>OLED_StatusTask()</code> 100ms 一次，8 行：</p>
+<div class="figure">
+<div class="fig-cap">OLED 状态屏 · 8 行现场信息<span class="tag">SSD1306 · I2C1 400kHz · 100ms 刷新</span></div>
+<div class="oled-shell">
+  <div class="oled-top"><span><span class="led"></span>SSD1306 &nbsp;128×64 &nbsp;·&nbsp; ADDR 0x78 / 0x7A</span><span>SH1106 兼容</span></div>
+  <div class="oled"><span class="k">ARM</span>  LINK:OK       <span class="cmt">← 串口最近 6 秒有没有收到东西</span>
+<span class="k">MODE</span>:REMOTE       <span class="cmt">← 体感 / 网络</span>
+<span class="k">B</span> 90 S 90 E120     <span class="cmt">← 前三轴角度</span>
+<span class="k">P</span> 90 R 90 G 30     <span class="cmt">← 后三轴角度</span>
+<span class="k">us</span>1500 1500 1500   <span class="cmt">← 实际下发脉宽（中位必须是 1500）</span>
+<span class="k">us</span>1500 1500 1500
+<span class="k">pitch</span>: 0.0
+<span class="k">CMD</span>:123 ERR:0</div>
+  <div class="oled-foot">OLED_Text() 逐行比对缓存，内容不变不重发 I2C · RobotArm_Snapshot() 一次持锁拷出 12 个数</div>
+</div>
+</div>
+<p>两个优化：</p>
+<ul><li><code>OLED_Text()</code> 逐行比对缓存，内容没变就不重发 I2C（屏不闪、不占总线）；</li><li>角度和脉宽用 <code>RobotArm_Snapshot()</code> <strong>一次持锁拷出 12 个数</strong>。早期是 12 次单独取数，读到的是 12 个不同时刻，屏上会出现"角度 90 但脉宽 1470"的假象，排查时把人带偏。</li></ul>
+<h3 id="sec-5-9">5.9 参数持久化</h3>
+<p><code>Param_t</code>（magic <code>PARM</code> + 版本 + 六轴的 tmin/tmax/速度/加速度 + CRC）存在 W25Q16 第 0 扇区。<code>C</code> 命令标定成功后自动保存；上电 <code>Param_Init()</code> 读回，读不到就用编译默认值（不影响运行）。</p>
+<hr>
+<h2 id="sec-6">6. 升级链路一：给 F407 换固件（网页一键）</h2>
+<div class="figure">
+<div class="fig-cap">升级链路一 · 网页一键给 F407 换固件<span class="tag">实测 40KB ≈ 20 秒</span></div>
+<div class="tl">
+  <div class="tl-item"><div class="tl-h">① 浏览器 POST <code>/update_stm32</code></div><div class="tl-b">body = hand_app.bin 原始字节</div></div>
+  <div class="tl-item"><div class="tl-h">② h_update_stm32() 前置检查</div><div class="tl-b">拒绝条件：正在升级 / 镜像 &gt; 128KB；<code>arm_updating_set(true)</code> → 运动接口立即回 409</div></div>
+  <div class="tl-item"><div class="tl-h">③ 先回停放姿态</div><div class="tl-b"><code>pose_send({90,90,90,90,90,118}, 1200)</code> + 等 1.4s，避免升级中途 CPU 停摆手臂甩落</div></div>
+  <div class="tl-item"><div class="tl-h">④ <span class="chip">U</span> 开场</div><div class="tl-b"><code>U,&lt;size&gt;,0</code> → <code>link_wait_ack(15s)</code></div></div>
+  <div class="tl-item purple">
+    <div class="tl-h">⑤ 分帧循环写入 <span class="muted">≈850 帧 × 48 字节</span></div>
+    <div class="tl-b">HTTP 每收 48 字节 → crc32_update → <code>W,&lt;off&gt;,&lt;96位hex&gt;</code> → 等 ACK 1s，失败重发 1 次（单帧约 19ms）</div>
+    <div class="tl-sub">ACK 改成二值信号量之前，每帧平均多等 2.5ms 轮询空等，2730 帧累计多花约 7 秒</div>
+  </div>
+  <div class="tl-item"><div class="tl-h">⑥ <span class="chip">E</span> 收尾</div><div class="tl-b"><code>E,&lt;crc&gt;</code> → <code>link_wait_ack(5s)</code></div></div>
+  <div class="tl-item"><div class="tl-h">⑦ 总超时保护</div><div class="tl-b">90 秒没完成就放弃；F407 侧 IAP 自己也会 30 秒超时退出</div></div>
+  <div class="tl-item green"><div class="tl-h">⑧ 清除升级标志</div><div class="tl-b"><code>arm_updating_set(false)</code> → 运动接口恢复</div></div>
+</div>
+<div class="fig-note">三种中断自愈：写一半断网 → 30 秒后退出维护模式；E 发了但没搬完就断电 → 下次上电 Bootloader 重新搬；搬完但新固件起不来 → 连续 3 次无 SEAL 从 W25Q16 回滚。</div>
+</div>
+<p>时间预算（实测）：40KB 镜像 ≈ 850 帧 × 48 字节，网页升级整体 <strong>≈20 秒</strong>，单帧 19ms 左右（48 字节 hex = 96 字符 + 帧头，115200 下 ≈10ms 传输 + 解析 + 编程）。ACK 改二值信号量之前，每帧还有平均 2.5ms 的轮询空等，2730 帧累计多等约 7 秒。</p>
+<p><strong>掉电/断网时的自愈</strong>：</p>
+<ul><li>写到一半断网 → F407 的 <code>IAP_Tick()</code> 30 秒后退出维护模式，机械臂恢复响应；</li><li><code>E</code> 发出了但没搬完就断电 → 元数据停在 PENDING，下次上电 Bootloader 重新搬（暂存区内容完整）；</li><li>搬完但新固件起不来 → 连续 3 次没 SEAL → 从 W25Q16 回滚。</li></ul>
+<hr>
+<h2 id="sec-7">7. ESP32-S3 侧：分层与机制</h2>
+<h3 id="sec-7-1">7.1 组件划分（为什么这么分）</h3>
+<div class="figure">
+<div class="fig-cap">S3 组件划分 · 为什么这么分<span class="tag">依赖关系：箭头指向被依赖方</span></div>
+<div class="tree">
+<div class="trow"><span class="tname">main/</span><span class="tdir">只做启动编排（56 行）</span></div>
+<div class="trow"><span class="tname">components/</span><span class="tdir"></span></div>
+<div class="trow"><span>&nbsp;&nbsp;├── </span><span class="tname">arm_config/</span><span class="tdir">所有可调参数：SSID、波特率、超时、夹爪端点、速度</span></div>
+<div class="trow"><span>&nbsp;&nbsp;├── </span><span class="tname">arm_ik/</span><span class="tdir">逆解 + 正解（纯计算、无状态，header-only）</span></div>
+<div class="trow"><span>&nbsp;&nbsp;├── </span><span class="tname">arm_bus/</span><span class="tdir">串口发送 / ACK 的 5 个函数原型（只为破环）</span></div>
+<div class="trow"><span>&nbsp;&nbsp;├── </span><span class="tname">arm_state/</span><span class="tdir">共享状态 + 镜像 + 轨迹下发 + 直线插补任务</span></div>
+<div class="trow"><span>&nbsp;&nbsp;├── </span><span class="tname">arm_link/</span><span class="tdir">UART 驱动、协议解析、ACK、重发、心跳</span></div>
+<div class="trow"><span>&nbsp;&nbsp;├── </span><span class="tname">arm_net/</span><span class="tdir">WiFi STA/AP 回退、UDP 发现</span></div>
+<div class="trow"><span>&nbsp;&nbsp;└── </span><span class="tname">arm_web/</span><span class="tdir">httpd + 13 个接口 + 内嵌网页</span></div>
+</div>
+<div class="dep-chain">
+  <b>config / ik / bus</b><span class="da">←</span><b>state</b><span class="da">←</span><b>link</b><span class="da">←</span><b>net</b><span class="da">←</span><b>web</b><span class="da">←</span><b>main</b>
+</div>
+<div class="fig-note"><b>为什么有 arm_bus</b>：<code>arm_state</code> 要调 <code>link_send()</code> 下发姿态，而 <code>arm_link</code> 又要写 <code>s_angles</code>——两边直接 REQUIRES 会形成组件循环依赖，CMake 直接报错。抽出只放原型的 arm_bus，两边都依赖它，环就断了。</div>
+</div>
+<p>依赖链：<code>config / ik / bus ← state ← link ← net ← web ← main</code>（箭头是"被依赖"）。</p>
+<p><strong>为什么有 arm_bus</strong>：<code>arm_state</code> 要调 <code>link_send()</code> 下发姿态，而 <code>arm_link</code> 又要写 <code>s_angles</code>（解析 ST 回传）——两边直接 <code>REQUIRES</code> 会形成组件循环依赖，CMake 直接报错。解法是把"state 需要的那几个 link 函数"单独抽成一层只放原型的 <code>arm_bus</code>，两边都依赖它，环就断了。</p>
+<h3 id="sec-7-2">7.2 串口协议层（<code>stm32_link.c</code>）</h3>
+<p><strong>帧格式</strong>：纯文本行，<code>\n</code> 结尾。S3 → F407 是命令；F407 → S3 是 <code>OK/ERR/ST/ST2/HB/VR</code>。</p>
+<p><strong>ACK（<code>link_wait_ack</code>）</strong>：IAP 专用。二值信号量 + 序号：</p>
+<pre><code>uint32_t base = s_ack_seq;
+for (;;) {
+    if (s_ack_seq != base) return s_ack_ok;   // 收到回执（OK→true / ERR→false）
+    剩余时间 = 总超时 - 已花;
+    if (xSemaphoreTake(s_ack_sem, 剩余时间) != pdTRUE &amp;&amp; s_ack_seq == base) return false;
+}</code></pre>
+<p>为什么"信号量 + 序号"两个都要：<code>s_ack_ok</code> 和 <code>s_ack_seq</code> 是两个变量，如果只等信号量再看 ok，存在极小的"新 seq、旧 ok"窗口；先比 seq 再看 ok 就不会读错。<code>give</code> 是原子的，把"有没有回执"和"回执是什么"变成一个事件。</p>
+<p><strong>重发（<code>link_pend_track/clear</code>）</strong>：普通运动命令不等 ACK（否则 10ms 节拍全被拖死），但会登记成"待确认"。<code>esp_timer</code> 一次性定时器 300ms 到点还没收到 OK → 重发，最多 3 次。<strong>为什么用 esp_timer 而不是在接收任务里数 tick</strong>：接收任务优先级 10 很高，但一旦 WiFi/httpd 把 CPU 占住，重发逻辑会跟着停——超时判定不能依赖一个跟它无关的任务被调度。</p>
+<p><strong>存活判定</strong>：<code>link_touch()</code> 记录最后一次收到任何回帧的时间；超过 6 秒（<code>LINK_STALE_US</code>）算离线，<code>link_ok()</code> 返回 false，网页上显示 <code>link:0</code>。</p>
+<h3 id="sec-7-3">7.3 状态与运动模型层（<code>arm_state.c</code>）</h3>
+<p>这一层最核心的概念是<strong>两套角度</strong>：</p>
+<table><thead><tr><th>名字</th><th>含义</th><th>谁存</th></tr></thead><tbody><tr><td>逻辑角 <code>s_angles[6]</code></td><td>用户/网页视角的关节角，永远 0~180</td><td>只存这个</td></tr><tr><td>线上角</td><td>实际发给 F407 的角度 = 逻辑角经镜像变换</td><td>算完就扔，<strong>绝不回写</strong></td></tr></tbody></table>
+<p>镜像（<code>/api/mirror</code>，默认 <code>7</code> = 第 1/2/3 关节装反）：<code>线上角 = 180 - 逻辑角</code>，只对前 5 个关节（夹爪不镜像）。存在 NVS，上电 <code>mirror_load()</code> 读回。</p>
+<blockquote><p>早期最严重的 bug 就叫 <strong>double mirror</strong>：<code>s_angles</code> 里一度存了"镜像后的线上角"，结果 jog 时又镜像一次，整条手臂甩到 <code>180-x</code>。修法就是上表最后一句：镜像只在 <code>pose_send()</code> 内部做一次。</p></blockquote>
+<p><code>pose_send(logic, ms)</code> 做的事：</p>
+<ol><li>逻辑角 → 镜像 → 线上角；</li><li><code>ms &lt;= 0</code> 时按"最慢的轴"估算时间：<code>t = |Δ| × 1000 / 速度</code>，取最大，上限 1500ms；</li><li>组 <code>P,a0..a5,ms</code> → <code>link_pend_track()</code> 登记重发 → <code>link_send()</code>；</li><li><code>state_set_pose(logic, model)</code> 更新共享状态（持锁）。</li></ol>
+<p><strong>直线插补（<code>line_task</code>）</strong>：队列 + 任务通知，不再用自增计数器当取消令牌。</p>
+<div class="figure">
+<div class="fig-cap">直线插补 · 长度 1 队列 + 任务通知<span class="tag">50ms / 步 · 可被手动介入打断</span></div>
+<div class="vs">
+  <div class="pane">
+    <h4><span>提</span>line_submit() · 提交请求</h4>
+    <div class="cf"><b>xQueueOverwrite</b>(s_line_q, &amp;req)<br><em>长度 1 → 天然只留最新请求</em></div>
+    <div class="cf"><b>xTaskNotifyGive</b>(s_line_task_h)<br>叫醒正在 vTaskDelay 的插补任务</div>
+  </div>
+  <div class="arr"><span class="as ar-h">→</span><span class="as ar-v">↓</span></div>
+  <div class="pane sec">
+    <h4><span>执</span>line_task() · 执行插补</h4>
+    <div class="cf"><b>xQueueReceive</b>(..., portMAX_DELAY)</div>
+    <div class="cf"><b>xTaskNotifyWait</b>(0, 0xFFFFFFFF, NULL, 0)<br><em>先清掉进队时留下的通知</em></div>
+    <div class="cf"><b>steps</b> = max(1, ms / 50)</div>
+    <div class="cf">for step: 插值 (x,y,z) → IK → <b>pose_send_f</b>(0.1°) → 发</div>
+    <div class="cf"><b>xTaskNotifyWait</b>(..., 50ms) == pdTRUE<br><em>cut = true; break; 有人手动介入就让路</em></div>
+  </div>
+</div>
+<div class="fig-note">"被通知打断就让路"消灭了原来"多走一格，把用户刚点的位置又顶回去"的竞态——从靠注释提醒变成结构上不可能。姿态读写用一把 mutex 只包 12 个元素拷贝（&lt;1µs），避免网页拿到"前三个关节新、后三个旧"的撕裂快照。</div>
+</div>
+<p>"被通知打断就让路"消灭了原来"多走一格，把用户刚点的位置又顶回去"的竞态；而且这个竞态从"靠注释提醒"变成了结构上不可能。</p>
+<p><strong>锁</strong>：<code>state_get_pose/state_set_pose</code> 用一把 mutex 只包 12 个元素的拷贝（&lt;1µs）。没有它，<code>h_state</code> 拼 JSON 时正好被写者插进来，网页会显示"前三个关节新、后三个旧"的姿态，末端 xyz 也会跳一下。</p>
+<h3 id="sec-7-4">7.4 IK 层（<code>arm_ik.h</code>，纯头文件）</h3>
+<p>几何（单位 cm，实测值）：</p>
+<table><thead><tr><th>参数</th><th>值</th><th>含义</th></tr></thead><tbody><tr><td><code>ARM_D1</code></td><td>8.598</td><td>底座轴到肩轴高度</td></tr><tr><td><code>ARM_A1</code></td><td>10.491</td><td>肩到大臂末端</td></tr><tr><td><code>ARM_A2</code></td><td>14.500</td><td>大臂到小臂末端</td></tr><tr><td><code>ARM_A3</code></td><td>17.770</td><td>腕 + 爪长（7 + 12.5）</td></tr></tbody></table>
+<p>求解思路（舵机角空间，90° = 竖直/伸直）：</p>
+<ol><li>由目标 (x,y,z) 求底座偏航、以及肩-腕的平面距离 ρ、高度差；</li><li>余弦定理求肘角（两连杆 L=A1+A2? 实际是 A2、A3 参与），有"肘上/肘下"两支；</li><li><strong>工具姿态 φ 从 −240° 扫到 +240°，步长 1°</strong>，每一度都算一遍并检查关节限位（<code>ARM_JMIN 10</code>~<code>ARM_JMAX 170</code>）、<code>ρ ≥ 1.5cm</code>；</li><li>取第一个通过校验的解；全部通过不了就报"无解"，附 <code>reachErrCm</code>（距离目标多远）。</li></ol>
+<p>为什么是"扫描"而不是解析式直接解姿态：舵机角空间的限位、连杆偏置都不规整，解析式解出来经常落在限位外；扫描 481 个候选点在这个算力下只要几百微秒，鲁棒性高得多。<strong>教训</strong>：早期用 15° 粗扫，会整档跳过只有 1° 宽的可行窗口，可解率虚低；必须 1° 细扫 + 正解回代校验。</p>
+<p>校验体系：4000 个随机构型做 IK→FK 回代，末端误差 ≤0.0112cm（阈值 0.5cm）；直线插补实测末端偏差 0.16~0.79cm。</p>
+<h3 id="sec-7-5">7.5 网络层（<code>arm_net</code>）</h3>
+<p><code>wifi_start()</code>：<code>esp_wifi</code> STA 模式连 <code>WIFI_SSID</code>，<code>WIFI_FALLBACK_AP</code> 打开时连续失败 6 次就切 AP 模式（自己开热点，手机直连调试）。事件机 <code>wifi_event_handler</code> 负责重连、打印 <code>IP=</code>。</p>
+<p><strong>发现机制</strong>：<code>discovery_task</code> 每 3 秒向 <code>255.255.255.255:9999</code> 发一个 UDP 包，内容是 <code>ARM,&lt;ip&gt;,&lt;fw&gt;</code>。手机热点/路由器常屏蔽组播，但<strong>广播一般放行</strong>，所以用广播而不是 mDNS——这是踩过 <code>.local</code> 解析不了之后的决定。</p>
+<h3 id="sec-7-6">7.6 Web 层（<code>arm_web</code>）</h3>
+<p><code>esp_http_server</code> 单实例，13 个 URI：</p>
+<table><thead><tr><th>方法</th><th>URI</th><th>参数</th><th>说明</th></tr></thead><tbody><tr><td>GET</td><td><code>/</code></td><td>—</td><td>内嵌网页（<code>www/index.html</code>，<code>EMBED_TXTFILES</code>）</td></tr><tr><td>GET</td><td><code>/api/state</code></td><td>—</td><td>模式、角度、link、cmd/err 计数、fw、ip、mirror、stm32 版本、xyz</td></tr><tr><td>GET</td><td><code>/api/pose</code></td><td><code>angles</code> <code>ms</code></td><td>六轴角（度，可小数）</td></tr><tr><td>GET</td><td><code>/api/cart</code></td><td><code>x,y,z</code> <code>pitch|tool</code> <code>ms</code></td><td>笛卡尔目标 → IK → 下发</td></tr><tr><td>GET</td><td><code>/api/line</code></td><td><code>x,y,z</code> <code>pitch|auto</code> <code>ms</code>(默认600，夹 100~4000)</td><td>直线插补</td></tr><tr><td>GET</td><td><code>/api/jog</code></td><td><code>axis</code>(0..5) <code>deg</code></td><td>单轴微调（相对当前角）</td></tr><tr><td>GET</td><td><code>/api/gripper</code></td><td><code>open</code>(0/1)</td><td>夹爪 30°/118°</td></tr><tr><td>GET</td><td><code>/api/mode</code></td><td><code>remote</code>(0/1)</td><td>体感/网络</td></tr><tr><td>GET</td><td><code>/api/stop</code></td><td>—</td><td>急停 <code>S</code></td></tr><tr><td>GET</td><td><code>/api/mirror</code></td><td><code>axes</code>(位图)</td><td>关节方向，存 NVS</td></tr><tr><td>GET</td><td><code>/api/query</code></td><td>—</td><td>主动发 <code>Q</code>，等 <code>VR</code> 回来</td></tr><tr><td>GET</td><td><code>/api/iap_selftest</code></td><td>—</td><td>发 10 帧测试命令验串口</td></tr><tr><td>POST</td><td><code>/update</code></td><td>body=固件</td><td>升 S3（<code>esp_ota_*</code>，自动重启）</td></tr><tr><td>POST</td><td><code>/update_stm32</code></td><td>body=bin</td><td>升 F407（见第 6 节）</td></tr></tbody></table>
+<p>所有运动接口第一步都过 <code>iap_busy_reject()</code>：升级中回 409，避免"升级时手臂突然动一下"。</p>
+<h3 id="sec-7-7">7.7 S3 的任务与资源</h3>
+<table><thead><tr><th>任务</th><th>栈</th><th>优先级</th><th>周期</th><th>干什么</th></tr></thead><tbody><tr><td><code>link_rx</code></td><td>4096</td><td>10</td><td>事件驱动（读 UART）</td><td>收行、解析 ACK/状态</td></tr><tr><td><code>link_hb</code></td><td>3072</td><td>5</td><td>1s</td><td>心跳 <code>H,1</code>/重发/存活检查</td></tr><tr><td><code>line</code></td><td>4096</td><td>4</td><td>50ms/步</td><td>直线插补</td></tr><tr><td><code>discover</code></td><td>3072</td><td>3</td><td>3s</td><td>UDP 广播</td></tr><tr><td>httpd</td><td>默认</td><td>默认</td><td>事件驱动</td><td>网页/接口</td></tr></tbody></table>
+<p>同步对象：<code>s_tx_lock</code>（串口写互斥）、<code>s_ack_sem</code>（二值信号量）、<code>s_pend_timer</code>（一次性定时器）、<code>s_line_q</code>（长度 1 队列）、<code>s_pose_lock</code>（姿态锁）、<code>s_fw_lock</code>（版本号）、事件组 bit0（升级中）。</p>
+<hr>
+<h2 id="sec-8">8. 双芯协议逐条</h2>
+<div class="figure">
+<div class="fig-cap">双芯协议 · 纯文本行，<code>\n</code> 结尾<span class="tag">115200 · 命令字母大写</span></div>
+<div class="vs">
+  <div class="pane">
+    <h4><span>→</span>S3 <b style="color:var(--muted);font-weight:600">发往</b> F407</h4>
+    <div class="cf">文本行命令：<b>P / M / G / C / S / Q / H</b> / <b>U / W / E</b></div>
+    <div class="cf">例：<b>P,90,90,120,90,90,118,800</b></div>
+    <div class="cf">行首 <b>#</b> 可选，大小写都认</div>
+  </div>
+  <div class="arr"><span class="as ar-h">⇄</span><span class="as ar-v">↕</span></div>
+  <div class="pane sec">
+    <h4><span>←</span>F407 <b style="color:var(--muted);font-weight:600">回复</b> S3</h4>
+    <div class="cf"><b>OK</b> | <b>ERR</b> | <b>VR,&lt;fw&gt;</b></div>
+    <div class="cf"><b>ST,&lt;m&gt;,&lt;a0..a5&gt;</b> | <b>ST2,...（0.1°）</b></div>
+    <div class="cf"><b>HB,&lt;m&gt;,&lt;a0..a5&gt;</b> 周期状态</div>
+  </div>
+</div>
+<div class="fig-note">用文本而不用二进制帧：抓串口就能看懂，调试成本最低；48 字节 hex 帧在 115200 下约 10ms，升级 20 秒可接受。代价是带宽利用率低，以后要更高频控制需改二进制帧 + 校验。</div>
+</div>
+<table><thead><tr><th>场景</th><th>报文</th><th>期望</th></tr></thead><tbody><tr><td>开机握手</td><td><code>Q</code></td><td><code>VR,f4-v7</code></td></tr><tr><td>运动</td><td><code>P,90,90,120,90,90,118,800</code></td><td><code>OK</code>（运动命令本身不等，登记重发）</td></tr><tr><td>夹爪</td><td><code>G,1</code></td><td><code>OK</code></td></tr><tr><td>模式</td><td><code>M,1</code></td><td><code>OK</code> + <code>ST,...</code> + <code>ST2,...</code></td></tr><tr><td>急停</td><td><code>S</code></td><td><code>OK</code></td></tr><tr><td>状态</td><td><code>H,1</code> 后周期</td><td><code>HB,&lt;m&gt;,&lt;a0..a5&gt;</code></td></tr><tr><td>升级</td><td><code>U,40500,0</code> / <code>W,0,&lt;hex&gt;</code> / <code>E,&lt;crc&gt;</code></td><td>每帧 <code>OK</code></td></tr></tbody></table>
+<p><strong>为什么用文本而不是二进制帧</strong>：抓串口就能看懂，调试成本最低；115200 下 48 字节 hex 帧 ≈10ms，升级 20 秒可接受。代价是带宽利用率低——如果以后要更高频控制，应改二进制帧 + 校验。</p>
+<hr>
+<h2 id="sec-9">9. 一次点击的完整路径（运动学链路）</h2>
+<p>以网页上"把末端移到 (25, 0, 30)，姿态自动"为例：</p>
+<div class="figure">
+<div class="fig-cap">一次点击的完整路径 · 把末端移到 (25, 0, 30)<span class="tag">9 步 · 网页 → 舵机 → 回显</span></div>
+<div class="tl">
+  <div class="tl-item"><div class="tl-h">① 浏览器</div><div class="tl-b"><code>GET /api/cart?x=25&amp;y=0&amp;z=30&amp;pitch=auto&amp;ms=800</code></div></div>
+  <div class="tl-item"><div class="tl-h">② h_cart</div><div class="tl-b">校验参数 → 转 float</div></div>
+  <div class="tl-item"><div class="tl-h">③ ArmIK_SolveEx</div><div class="tl-b">扫 φ 求 4 个舵机角（0.1° 精度），腕 / 爪保持当前</div></div>
+  <div class="tl-item">
+    <div class="tl-h">④ pose_send_f()</div>
+    <div class="tl-b">apply_mirror_f() 逻辑角 → 线上角 → 组帧 → link_pend_track() 登记重发 → link_send()</div>
+    <div class="tl-sub"><code>P,90,90,120,90,90,118,800</code> &nbsp;→&nbsp; uart_write_bytes</div>
+  </div>
+  <div class="tl-item purple"><div class="tl-h">⑤ F407 NetLink_Poll()</div><div class="tl-b">收到行 → Net_HandleLine('P') → 解析 6 个 float + ms → SetTargetsTimedF()</div></div>
+  <div class="tl-item purple"><div class="tl-h">⑥ armTask 每 10ms</div><div class="tl-b">RobotArm_Update() → S 曲线 → ClampDeg → Pos_To_Us() → CCR = µs × 2 → 死区判断后写寄存器</div></div>
+  <div class="tl-item purple"><div class="tl-h">⑦ 舵机</div><div class="tl-b">收到 50Hz PWM → 到位</div></div>
+  <div class="tl-item green"><div class="tl-h">⑧ 状态回传</div><div class="tl-b">F407 每秒自发 ST / ST2 → S3 <code>link_handle_line()</code> → <b>线上角反镜像成逻辑角</b> → state_set_pose()</div></div>
+  <div class="tl-item green"><div class="tl-h">⑨ 网页轮询</div><div class="tl-b"><code>/api/state</code> → h_state 读 s_angles + ArmIK_FK 算末端 xyz → 显示</div></div>
+</div>
+<div class="fig-note warn">第 ⑧ 步的反镜像不能漏：<code>ST</code> 里回的是线上角，必须 <code>if (mirror &amp; bit) deg = 180 - deg</code> 再存，否则下一次 jog 会再翻一次——这就是著名的 double mirror bug。</div>
+</div>
+<p>注意 ⑧ 的反镜像：<code>ST</code> 里回的是<strong>线上角</strong>，必须 <code>if (mirror &amp; bit) deg = 180 - deg</code> 再存，否则下一次 jog 会再翻一次（就是 double mirror）。</p>
+<hr>
+<h2 id="sec-10">10. 技术点索引（"这个技术用在哪、为什么"）</h2>
+<table><thead><tr><th>技术</th><th>位置</th><th>用它的理由</th></tr></thead><tbody><tr><td>DMA 循环缓冲 + 双指针</td><td><code>NetLink.c</code> 接收</td><td>不占 CPU、不丢字节；S3 侧不必等 F407</td></tr><tr><td>文本行协议</td><td>双芯通信</td><td>抓串口就能调试</td></tr><tr><td>二值信号量 + 序号</td><td><code>link_wait_ack</code></td><td>ACK 事件化，省 2.5ms/帧</td></tr><tr><td>一次性软件定时器</td><td><code>link_pend_track</code></td><td>重发不依赖无关任务被调度</td></tr><tr><td>长度 1 队列 + 任务通知</td><td><code>line_task</code></td><td>"只留最新请求"+ 可打断，消灭多走一格竞态</td></tr><tr><td>互斥量（短临界区）</td><td><code>state_get/set_pose</code></td><td>姿态快照一致性，&lt;1µs</td></tr><tr><td>事件组</td><td>看门狗心跳、升级标志</td><td>一个写者置位、多个读者只关心"位起没起"</td></tr><tr><td>固定节拍 <code>osDelayUntil</code></td><td><code>NextWake()</code></td><td>消除累计漂移（<code>osDelay</code> 会累加误差）</td></tr><tr><td>互补滤波</td><td>MPU6050</td><td>陀螺短时准、加速度长时准，融合</td></tr><tr><td>余弦定理 + 姿态扫描</td><td>IK</td><td>舵机角空间限位不规整，扫描比解析式稳</td></tr><tr><td>S 曲线 / jerk 限幅</td><td>运动插补</td><td>减小启动停止冲击，机械不抖</td></tr><tr><td>脉宽死区</td><td>舵机写 CCR</td><td>模拟舵机死区外的 ±1 格抖动会持续嗡响</td></tr><tr><td>Flash 1→0 编程</td><td>元数据</td><td>只需把 PENDING 位从 1 写成 0</td></tr><tr><td>镜像先写、头后写</td><td>W25Q16 备份</td><td>掉电最多"头旧身新"，不会回滚垃圾</td></tr><tr><td>反向印章</td><td>回滚判定</td><td>正向检测靠不住，没盖章才算"没跑起来"</td></tr><tr><td>OTA 双分区</td><td><code>esp_ota</code></td><td>S3 升级失败自动回退到 factory</td></tr><tr><td>组件依赖注入（arm_bus）</td><td>S3 分层</td><td>打破 CMake 循环依赖</td></tr><tr><td>UDP 广播发现</td><td><code>discovery_task</code></td><td>热点常屏蔽组播，广播更可靠</td></tr></tbody></table>
+<hr>
+<h2 id="sec-11">11. 排障地图（现象 → 先查什么）</h2>
+<table><thead><tr><th>现象</th><th>检查顺序</th></tr></thead><tbody><tr><td>网页打不开</td><td>① S3 串口日志有没有 <code>IP=</code>；② 手机和 S3 是否同一网段（热点网段会变，静态 IP 是旧坑）；③ <code>ping</code>；④ 换 DHCP</td></tr><tr><td>网页能开但 <code>link:0</code></td><td>① F407 OLED 第 1 行 <code>LINK:</code>；② 串口有没有每秒信标 <code>VR,...</code>；③ PA9/PA10 是否接反、是否共地；④ S3 日志有没有 <code>&gt; Q</code> 与回帧</td></tr><tr><td>手臂不动但屏上角度在变</td><td>看第 5/6 行脉宽：是 1500 但舵机不动 → 硬件（供电/信号线）；不是 1500 → 软件限位/标定</td></tr><tr><td>上电抽搐</td><td>开环舵机首次收到信号就全速冲 90°；<code>ROBOTARM_CENTER_MS=6000</code> 只是拖慢过程，根因是"不知道自己在哪"</td></tr><tr><td>到位后持续嗡响</td><td>死区是否生效（<code>SERVO_WRITE_DEADBAND_TICKS</code>）、夹爪端点是否顶到机械限位（用 30/118 而不是 25/135）</td></tr><tr><td>卡死在启动（PWM 不启动）</td><td><code>PRIMASK</code> 是否被关（<code>hotplug</code> 读 <code>PRIMASK</code>/<code>TIM2_CR1</code>）；<code>BL_JumpToApp</code> 是否 <code>__enable_irq()</code></td></tr><tr><td>升级到一半失败</td><td>S3 日志的 <code>U/W/E</code> 应答；F407 <code>IAP_Active</code>；单帧 1s 超时是否太紧</td></tr><tr><td>新固件起不来</td><td>读 <code>0x08060000</code>：<code>42 4F 4F 4B</code>("BOOK") 数量、<code>53 45 41 4C</code>("SEAL")；<code>dump_meta.bat</code></td></tr><tr><td>编译"通过"但行为是旧的</td><td><strong>S3 增量构建会骗人</strong>：<code>web_server.c</code> 曾因 ninja 判定没变化而没重编，报"build complete"却在跑旧目标文件。改完关键文件后 touch 一遍或删 build 目录重编</td></tr><tr><td>Keil 报 <code>cannot open file ...axf</code></td><td>对象目录里的 <code>.axf</code> 是否真的存在（<code>UV4 -b</code> 可能只增量生成 hex）；VSCode 侧注意 cwd 是工程根还是 <code>MDK-ARM</code></td></tr></tbody></table>
+<hr>
+<h2 id="sec-12">12. 代码阅读顺序</h2>
+<p><strong>要改控制/手感</strong> → <code>RobotArm.h</code>（参数）→ <code>RobotArm.c</code> 的 <code>RobotArm_Update()</code> → <code>freertos.c</code> 的 <code>ArmTask</code>。</p>
+<p><strong>要改双芯协议</strong> → <code>NetLink.c</code> 的 <code>Net_HandleLine()</code>（F407 侧）→ <code>stm32_link.c</code> 的 <code>link_handle_line()</code>（S3 侧）→ 两边的命令表对照。</p>
+<p><strong>要改网页/接口</strong> → <code>arm_web/web_server.c</code> 的 <code>start_http()</code> 路由表 → 具体 <code>h_*</code> → <code>arm_state.c</code> 的 <code>pose_send*/line_submit</code>。</p>
+<p><strong>要改 IK/几何</strong> → <code>arm_ik.h</code> 顶部几何宏 → <code>ArmIK_SolveEx</code> → 用 <code>tools/ik_points.py</code>/<code>reach_scan.py</code> 验证。</p>
+<p><strong>要改升级/回滚</strong> → <code>IAP.h</code> 分区表 → <code>IAP.c</code> 三段 → <code>bootloader_main.c</code> 的 <code>main()</code> → <code>Backup.c</code> 的 <code>Backup_Healthy()</code>。</p>
+<p><strong>要理解体感</strong> → <code>MPU6050.c</code> 的 <code>MPU6050_UpdateAttitude()</code> / <code>MPU6050_GestureStep()</code> / <code>Map_Joint()</code>。</p>
+<hr>
+<h2 id="sec-13">13. 参数速查</h2>
+<h3 id="sec-13-1">F407</h3>
+<table><thead><tr><th>宏</th><th>值</th><th>位置</th></tr></thead><tbody><tr><td><code>SERVO_TICK_NS</code> / <code>SERVO_TIM_CLK_HZ</code></td><td>500 / 84000000</td><td><code>RobotArm.h</code></td></tr><tr><td><code>SERVO_PSC</code> / <code>SERVO_ARR</code></td><td>41 / 39999</td><td><code>RobotArm.h</code></td></tr><tr><td><code>SERVO_MIN/Max_US</code></td><td>500 / 2500</td><td><code>RobotArm.h</code></td></tr><tr><td><code>SERVO_WRITE_DEADBAND_TICKS</code></td><td>4（2µs）</td><td><code>RobotArm.h</code></td></tr><tr><td><code>ROBOTARM_TICK_MS</code></td><td>10</td><td><code>RobotArm.h</code></td></tr><tr><td><code>ROBOTARM_ACCEL_DPS2</code></td><td>400</td><td><code>RobotArm.h</code></td></tr><tr><td><code>ROBOTARM_JERK_STEPS</code></td><td>6</td><td><code>RobotArm.h</code></td></tr><tr><td><code>ROBOTARM_CENTER_MS</code></td><td>6000</td><td><code>RobotArm.h</code></td></tr><tr><td>夹爪端点 <code>GRIP_OPEN/CLOSE</code></td><td>30 / 118</td><td><code>NetLink.c</code></td></tr><tr><td>IWDG <code>PR/RLR</code></td><td>4 / 3000（≈6s）</td><td><code>Watchdog.c</code></td></tr><tr><td>应用/暂存/元数据</td><td><code>0x08010000</code> / <code>0x08040000</code> / <code>0x08060000</code></td><td><code>IAP.h</code></td></tr><tr><td>备份头/镜像</td><td><code>0x001000</code> / <code>0x002000</code></td><td><code>Backup.h</code></td></tr></tbody></table>
+<h3 id="sec-13-2">ESP32-S3</h3>
+<table><thead><tr><th>宏</th><th>值</th><th>位置</th></tr></thead><tbody><tr><td><code>FW_TAG</code></td><td><code>s3-16-rtos</code></td><td><code>app_config.h</code></td></tr><tr><td><code>LINK_BAUD</code></td><td>115200</td><td><code>app_config.h</code></td></tr><tr><td><code>LINK_STALE_US</code></td><td>6s</td><td><code>app_config.h</code></td></tr><tr><td><code>HB_PERIOD_MS</code> / <code>HB_RESEND_MS</code></td><td>1000 / 3000</td><td><code>app_config.h</code></td></tr><tr><td><code>PEND_TIMEOUT_MS</code> / <code>PEND_MAX_TRIES</code></td><td>300 / 3</td><td><code>app_config.h</code></td></tr><tr><td><code>LINE_STEP_MS</code></td><td>50</td><td><code>app_config.h</code></td></tr><tr><td><code>IAP_CHUNK_BYTES</code></td><td>48</td><td><code>app_config.h</code></td></tr><tr><td><code>JOINT_SPEED_DPS</code> / <code>GRIP_SPEED_DPS</code></td><td>180 / 600</td><td><code>app_config.h</code></td></tr><tr><td><code>GRIP_OPEN_DEG</code> / <code>GRIP_CLOSE_DEG</code></td><td>30 / 118</td><td><code>app_config.h</code></td></tr><tr><td><code>DISCOVERY_PORT</code></td><td>9999</td><td><code>app_config.h</code></td></tr><tr><td><code>ARM_D1/A1/A2/A3</code></td><td>8.598 / 10.491 / 14.500 / 17.770</td><td><code>arm_ik.h</code></td></tr><tr><td><code>ARM_JMIN/JMAX</code></td><td>10 / 170</td><td><code>arm_ik.h</code></td></tr><tr><td><code>ARM_PHI_MIN/MAX/STEP</code></td><td>−240 / 240 / 1</td><td><code>arm_ik.h</code></td></tr></tbody></table>
+<hr>
+<h2 id="sec-14">14. 现状与已知限制</h2>
+<ul><li>开环模拟舵机，无编码器/电位器反馈：上电不知道手臂在哪，只能回中位；绝对精度 ±5~10mm，重复精度 ±2~3mm。</li><li>几何参数是实测值，换臂/换爪必须重测（<code>tools/measure_*</code>、<code>ik_points.py</code>）。</li><li>手机热点网段会变，静态 IP 只适用于固定网络；默认 DHCP。</li><li>文本协议带宽利用率低；要更高频控制需要换二进制帧。</li><li>S3 增量构建不可全信：改 <code>components/</code> 下的关键文件后建议全量重编。</li><li>网页升级依赖 S3 的 httpd 单任务：一次只服务一个升级请求，升级中其它接口全部 409。</li></ul>
+    <div class="foot">双芯六轴机械臂 · 原理与链路详解 &nbsp;|&nbsp; 由 Markdown 文档生成</div>
+  </main>
+</div>
+<button class="backtop" id="backtop" title="回到顶部">&#8593;</button>
+<script>
+(function(){
+  var root=document.documentElement, saved=localStorage.getItem('doc-theme');
+  if(saved) root.setAttribute('data-theme',saved);
+  var tb=document.getElementById('themeBtn');
+  tb.addEventListener('click',function(){
+    var next=root.getAttribute('data-theme')==='dark'?'light':'dark';
+    root.setAttribute('data-theme',next); localStorage.setItem('doc-theme',next);
+    tb.textContent=next==='dark'?'\u2600':'\u263D';
+  });
+  if(root.getAttribute('data-theme')==='dark') tb.textContent='\u2600';
+
+  var mask=document.getElementById('mask'), side=document.getElementById('sidebar');
+  function closeNav(){side.classList.remove('open');mask.classList.remove('show')}
+  document.getElementById('menuBtn').addEventListener('click',function(){
+    side.classList.toggle('open');mask.classList.toggle('show');
+  });
+  mask.addEventListener('click',closeNav);
+
+  var links=[].slice.call(document.querySelectorAll('.toc a'));
+  links.forEach(function(a){a.addEventListener('click',function(){if(window.innerWidth<=760)closeNav()})});
+
+  var targets=[].slice.call(document.querySelectorAll('h2[id],h3[id]'));
+  var visible={};
+  if('IntersectionObserver' in window){
+    var io=new IntersectionObserver(function(entries){
+      entries.forEach(function(e){visible[e.target.id]=e.isIntersecting});
+      var cur='';
+      for(var i=targets.length-1;i>=0;i--){if(visible[targets[i].id]){cur=targets[i].id;break}}
+      if(!cur) return;
+      links.forEach(function(a){a.classList.toggle('active',a.getAttribute('href')==='#'+cur)});
+      var act=document.querySelector('.toc a.active');
+      if(act){var r=act.getBoundingClientRect(),s=side.getBoundingClientRect();
+        if(r.top<s.top+40||r.bottom>s.bottom-40)act.scrollIntoView({block:'center'})}
+    },{rootMargin:'-80px 0px -65% 0px',threshold:0});
+    targets.forEach(function(t){io.observe(t)});
+  }
+
+  var bar=document.getElementById('progress'), back=document.getElementById('backtop');
+  function onScroll(){
+    var h=document.documentElement.scrollHeight-window.innerHeight;
+    bar.style.width=(h>0?window.scrollY/h*100:0)+'%';
+    back.classList.toggle('show',window.scrollY>500);
+  }
+  window.addEventListener('scroll',onScroll,{passive:true});onScroll();
+  back.addEventListener('click',function(){window.scrollTo({top:0,behavior:'smooth'})});
+
+  document.querySelectorAll('pre').forEach(function(pre){
+    var b=document.createElement('button');b.className='copy';b.textContent='复制';
+    b.addEventListener('click',function(){
+      var txt=pre.querySelector('code').innerText;
+      function done(){b.textContent='已复制';setTimeout(function(){b.textContent='复制'},1400)}
+      if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(txt).then(done,fallback)}else fallback();
+      function fallback(){var ta=document.createElement('textarea');ta.value=txt;ta.style.position='fixed';ta.style.opacity='0';
+        document.body.appendChild(ta);ta.select();try{document.execCommand('copy');done()}catch(e){b.textContent='失败'}document.body.removeChild(ta)}
+    });
+    pre.appendChild(b);
+  });
+})();
+</script>
+</body>
+</html>

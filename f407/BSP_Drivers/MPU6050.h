@@ -36,8 +36,10 @@ extern "C" {
 /* ===================== 夹爪预设角度 ===================== */
 /** 夹爪两个端点务必留出"机械余量"： 舵机是位置伺服，一旦顶到机械限位就会持续堵转 —— 表现为嗡嗡响 +
  * 发烫 + 电流大， */
-#define GRIP_OPEN 30   /* 张开（若装反了就交换这两个值） */
-#define GRIP_CLOSE 118 /* 闭合：留约 17° 余量，避免顶到限位堵转 */
+#define GRIP_OPEN 30 /* 张开（若装反了就交换这两个值） */
+#define GRIP_CLOSE                                                                                 \
+    112 /* 闭合：再收 6°（118->112）。夹爪到端点会堵转嗡嗡响，                                     \
+         * 顶死时电流一直不下、舵机持续发热，到位抽动也更明显 */
 
 /* ===================== 姿态数据结构 ===================== */
 typedef struct {
@@ -90,6 +92,9 @@ uint8_t MPU6050_GestureInit(void);
  * 20ms（50Hz）调用一次；PWM 插值在 armTask 里做。 远程模式（NetLink 切到
  * NET_MODE_REMOTE）时本函数直接返回，不覆盖目标。 */
 void MPU6050_GestureStep(void);
+
+/** 体感统计：读成功、读失败、写目标次数（现场排查"体感是否在插手"） */
+void MPU6050_GetStats(uint32_t *read_ok, uint32_t *read_fail, uint32_t *writes);
 
 #ifdef __cplusplus
 }

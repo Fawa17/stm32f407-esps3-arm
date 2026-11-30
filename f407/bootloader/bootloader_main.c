@@ -383,7 +383,10 @@ static uint32_t BL_JumpToApp(void) {
 
     /* ARMv7-M 要求：先关中断、写 VTOR、再等 DSB/ISB 生效，之后才能取指。
        少了这两条屏障，偶发会"跳过去又跑回引导程序"。 */
-    __disable_irq();
+    /* 这里必须把中断打开：引导程序自己不用中断，但应用要靠 SysTick/TIM4 走 HAL 时基。
+     * 早先这里写成 __disable_irq()，结果 PRIMASK 一直是 1，应用的 HAL_GetTick 不再增长，
+     * OLED 初始化的 I2C 超时永远等不到，卡死在 HAL_I2C_IsDeviceReady 里。 */
+    __enable_irq();
     SCB->VTOR = APP_BASE;
     __DSB();
     __ISB();

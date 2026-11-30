@@ -20,7 +20,7 @@
 #define STATIC_DNS_D 85
 
 #define HTTP_HOSTNAME "stm32-arm"
-#define FW_TAG "s3-15-rxfast"
+#define FW_TAG "s3-18-dbg"
 #define DEFAULT_MODE 1
 
 /* UDP 广播自己的地址，供电脑端 find_s3 找设备 */

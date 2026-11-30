@@ -685,7 +685,7 @@
               <FileType>1</FileType>
               <FilePath>../BSP_Drivers/Backup.c</FilePath>
             </File>
-                      <File>
+            <File>
               <FileName>FlashDrv.c</FileName>
               <FileType>1</FileType>
               <FilePath>../BSP_Drivers/FlashDrv.c</FilePath>

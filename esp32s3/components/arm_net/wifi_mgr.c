@@ -88,13 +88,13 @@ void wifi_scan_report(void) {
     uint16_t total = 0;
     esp_wifi_scan_get_ap_num(&total);
     wifi_ap_record_t rec[12];
-    uint16_t n = 12;
-    if (esp_wifi_scan_get_ap_records(&n, rec) != ESP_OK) {
+    uint16_t msg_len = 12;
+    if (esp_wifi_scan_get_ap_records(&msg_len, rec) != ESP_OK) {
         return;
     }
     ESP_LOGW(TAG, "可见 WiFi 共 %u 个：", (unsigned)total);
     bool found = false;
-    for (uint16_t i = 0; i < n; i++) {
+    for (uint16_t i = 0; i < msg_len; i++) {
         ESP_LOGW(TAG, "  [%s]  信道 %-3d  %d dBm  加密 %d", (const char *)rec[i].ssid,
                  rec[i].primary, rec[i].rssi, (int)rec[i].authmode);
         if (strcmp((const char *)rec[i].ssid, WIFI_SSID) == 0) {
@@ -196,16 +196,16 @@ void wifi_start(void) {
 
 void discovery_task(void *arg) {
     (void)arg;
-    int s = -1;
-    while (s < 0) {
-        s = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
-        if (s < 0) {
+    int sock = -1;
+    while (sock < 0) {
+        sock = socket(AF_INET, SOCK_DGRAM, IPPROTO_IP);
+        if (sock < 0) {
             ESP_LOGW(TAG, "discovery: socket 还没就绪，稍后重试");
             vTaskDelay(pdMS_TO_TICKS(1000));
         }
     }
     int bcast = 1;
-    setsockopt(s, SOL_SOCKET, SO_BROADCAST, &bcast, sizeof(bcast));
+    setsockopt(sock, SOL_SOCKET, SO_BROADCAST, &bcast, sizeof(bcast));
     struct sockaddr_in dst = {0};
     dst.sin_family = AF_INET;
     dst.sin_port = htons(DISCOVERY_PORT);
@@ -215,9 +215,9 @@ void discovery_task(void *arg) {
         esp_netif_ip_info_t ip = {0};
         if (nif && esp_netif_get_ip_info(nif, &ip) == ESP_OK && ip.ip.addr != 0) {
             char msg[96];
-            int n = snprintf(msg, sizeof(msg), "STM32ARM;ip=" IPSTR ";fw=%s;link=%d",
-                             IP2STR(&ip.ip), FW_TAG, link_ok() ? 1 : 0);
-            sendto(s, msg, n, 0, (struct sockaddr *)&dst, sizeof(dst));
+            int msg_len = snprintf(msg, sizeof(msg), "STM32ARM;ip=" IPSTR ";fw=%s;link=%d",
+                                   IP2STR(&ip.ip), FW_TAG, link_ok() ? 1 : 0);
+            sendto(sock, msg, msg_len, 0, (struct sockaddr *)&dst, sizeof(dst));
         }
         vTaskDelay(pdMS_TO_TICKS(DISCOVERY_PERIOD_MS));
     }

@@ -6,12 +6,13 @@
  ******************************************************************************
  * @attention
  *
- * Copyright (c) 2026 STMicroelectronics.
- * All rights reserved.
+ * <h2><center>&copy; Copyright (c) 2022 STMicroelectronics.
+ * All rights reserved.</center></h2>
  *
- * This software is licensed under terms that can be found in the LICENSE file
- * in the root directory of this software component.
- * If no LICENSE file comes with this software, it is provided AS-IS.
+ * This software component is licensed by ST under Ultimate Liberty license
+ * SLA0044, the "License"; You may not use this file except in compliance with
+ * the License. You may obtain a copy of the License at:
+ *                             www.st.com/SLA0044
  *
  ******************************************************************************
  */
@@ -102,6 +103,14 @@ static const osThreadAttr_t wdTask_attributes = {
     .priority = (osPriority_t)osPriorityLow,
 };
 /* USER CODE END Variables */
+/* Definitions for defaultTask */
+osThreadId_t defaultTaskHandle;
+const osThreadAttr_t defaultTask_attributes = {
+    .name = "defaultTask",
+    .stack_size = 128 * 4,
+    .priority = (osPriority_t)osPriorityNormal,
+};
+
 /* Private function prototypes -----------------------------------------------*/
 /* USER CODE BEGIN FunctionPrototypes */
 static void ArmTask(void *argument);
@@ -110,6 +119,8 @@ static void NetTask(void *argument);
 static void OledTask(void *argument);
 static void WdTask(void *argument);
 /* USER CODE END FunctionPrototypes */
+
+void StartDefaultTask(void *argument);
 
 void MX_FREERTOS_Init(void); /* (MISRA C 2004 rule 8.1) */
 
@@ -141,8 +152,12 @@ void MX_FREERTOS_Init(void) {
     /* USER CODE END RTOS_QUEUES */
 
     /* Create the thread(s) */
+    /* creation of defaultTask */
+    defaultTaskHandle = osThreadNew(StartDefaultTask, NULL, &defaultTask_attributes);
+
     /* USER CODE BEGIN RTOS_THREADS */
     /* add threads, ... */
+    /* 创建应用任务 */
     armTaskHandle = osThreadNew(ArmTask, NULL, &armTask_attributes);
     gestureTaskHandle = osThreadNew(GestureTask, NULL, &gestureTask_attributes);
     netTaskHandle = osThreadNew(NetTask, NULL, &netTask_attributes);
@@ -160,11 +175,26 @@ void MX_FREERTOS_Init(void) {
     /* USER CODE END RTOS_EVENTS */
 }
 
+/* USER CODE BEGIN Header_StartDefaultTask */
+/**
+ * @brief  Function implementing the defaultTask thread.
+ * @param  argument: Not used
+ * @retval None
+ */
+/* USER CODE END Header_StartDefaultTask */
+void StartDefaultTask(void *argument) {
+    /* USER CODE BEGIN StartDefaultTask */
+    /* Infinite loop */
+    for (;;) {
+        osDelay(1);
+    }
+    /* USER CODE END StartDefaultTask */
+}
+
 /* Private application code --------------------------------------------------*/
 /* USER CODE BEGIN Application */
 
-/* ---- 出错保护 -------------------------------------------------------------
- * FreeRTOS 钩子：栈溢出 / 堆不够时不让系统带着坏状态继续跑舵机。
+/* FreeRTOS 钩子：栈溢出 / 堆不够时不让系统带着坏状态继续跑舵机,防止机械臂乱动
  * 停在这里（中断关闭）方便用调试器看是谁溢出了。
  */
 void vApplicationStackOverflowHook(TaskHandle_t xTask, char *pcTaskName) {
@@ -175,6 +205,7 @@ void vApplicationStackOverflowHook(TaskHandle_t xTask, char *pcTaskName) {
     }
 }
 
+/*内存分配失败钩子*/
 void vApplicationMallocFailedHook(void) {
     taskDISABLE_INTERRUPTS();
     for (;;) {
@@ -182,8 +213,8 @@ void vApplicationMallocFailedHook(void) {
 }
 
 /**
- * @brief 计算本周期的唤醒 tick；如果已经落后（上一拍超时），就重新对齐，
- *        不做“追赶式”连续执行，保证节奏稳定不抖
+ * @brief 计算下一次唤醒时间
+ * @param wake 上次唤醒时间（osKernelGetTickCount()）
  */
 static uint32_t NextWake(uint32_t wake, uint32_t period_ms) {
     uint32_t now = osKernelGetTickCount();
@@ -237,6 +268,8 @@ static void GestureTask(void *argument) {
 static void NetTask(void *argument) {
     (void)argument;
 
+    NetLink_TxStart(); /* 调度器已经跑起来了，这里建发送队列/TX 任务才安全 */
+
     for (;;) {
         NetLink_Poll();
         Watchdog_KeepAlive(WD_TASK_NET);
@@ -277,14 +310,14 @@ static void WdTask(void *argument) {
 
     for (;;) {
         if (Watchdog_AllAlive()) {
-            Watchdog_Feed();
+            Watchdog_Commit();
         }
 
         /* 启动健康上报：跑满 3 秒说明各任务都起来了，先盖 "SEAL" 印章
          * （引导程序据此把启动计数归零），再等机械臂停稳把当前镜像备份到 W25Q16。
          * 分数次喂给低优先级任务做，不阻塞舵机节拍。 */
         if (!healthy_done && osKernelGetTickCount() > 3000U) {
-            Watchdog_Feed();
+            Watchdog_Commit();
             if (Backup_Healthy() != 0U) {
                 healthy_done = 1U;
             }

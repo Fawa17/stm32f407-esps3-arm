@@ -114,11 +114,18 @@ document.getElementById('line').onclick=moveLine;
 const stEl=document.getElementById('st');
 function log(t){ stEl.textContent=t; }
 function poll(){
-  fetch('/api/state').then(r=>r.json()).then(j=>{
-    const m=j.mode==1?'远程':'体感';
-    stEl.textContent='地址：http://'+(j.ip||location.host)+'/  固件：'+(j.fw||'?')+'\n模式：'+m+'  链路：'+(j.link?'在线':'无回复')+'\n角度：'+j.angles.join(' / ')+(j.xyz?('\n末端：X '+j.xyz[0]+'  Y '+j.xyz[1]+'  Z '+j.xyz[2]+' cm'):'');
-    if(j.mode==1&&Date.now()-touch>2000){ j.angles.forEach((a,i)=>{ if(S[i]){ S[i].value=a; document.getElementById('v'+i).textContent=a; } }); }
-  }).catch(()=>{ stEl.textContent='ESP 无响应'; });
+  fetch('/api/state',{cache:'no-store'}).then(r=>r.text()).then(t=>{
+    let j=null;
+    try{ j=JSON.parse(t); }catch(e){ stEl.textContent='返回的不是合法 JSON（'+t.length+' 字节）：\n'+t; return; }
+    try{
+      const m=j.mode==1?'远程':(j.mode==0?'体感':'未知（等 STM32 回报）');
+      const s3id=(j.fw||'?')+'  '+(j.s3_build||'?')+(j.s3_sha?('  sha '+j.s3_sha):'');
+      const stid=(j.stm32_size?(j.stm32+'  '+j.stm32_size+'B  '+(j.stm32_crc||'')+'  '+(j.stm32_build||'')):(j.stm32||'-')+'  （老固件，不上报镜像信息）');
+      stEl.textContent='地址：http://'+(j.ip||location.host)+'/\nESP32-S3：'+s3id+'\nSTM32：'+stid+'\n模式：'+m+'  链路：'+(j.link?'在线':'无回复')+'\n角度：'+j.angles.join(' / ')+(j.xyz?('\n末端：X '+j.xyz[0]+'  Y '+j.xyz[1]+'  Z '+j.xyz[2]+' cm'):'')
+      +(j.dbg?('\n写入：CCR '+j.dbg[0]+'  体感 '+j.dbg[1]+'  MPU读 '+j.dbg[2]+'/'+j.dbg[3]+'  复位:'+(j.rst||'?')+'  堆:'+(j.heap!==undefined?j.heap:'?')+'  命令:'+(j.cmd!==undefined?j.cmd:0)):'');
+      if(j.mode==1&&Date.now()-touch>2000){ j.angles.forEach((a,i)=>{ if(S[i]){ S[i].value=a; const el=document.getElementById('v'+i); if(el){ el.textContent=a; } } }); }
+    }catch(e){ stEl.textContent='页面解析出错：'+e+'\n'+t; }
+  }).catch(e=>{ stEl.textContent='ESP 无响应（'+e+'）'; });
 }
 poll(); setInterval(poll,1000);
 /* 固件升级：把 .bin 原样 POST 到 /update（流式写 flash，成功后自动重启） */
@@ -150,8 +157,9 @@ function waitArmBack(n){
   fetch('/api/query').catch(()=>{});
   fetch('/api/state').then(r=>r.json()).then(j=>{
     if(j.link===1 && j.stm32 && j.stm32!=='-'){
-      pg.textContent='✅ 升级成功，当前版本 '+j.stm32;
-      log('✅ STM32 已恢复：版本 '+j.stm32+'，ESP 固件 '+j.fw);
+      const id=j.stm32+(j.stm32_size?('  '+j.stm32_size+'B  '+(j.stm32_crc||'')+'  '+(j.stm32_build||'')):'');
+      pg.textContent='✅ 升级成功，当前版本 '+id;
+      log('✅ STM32 已恢复：'+id+'，ESP：'+j.fw+' '+(j.s3_sha||''));
     } else {
       pg.textContent='等待 STM32 回话… '+n+'/20';
       setTimeout(()=>waitArmBack(n+1),1000);

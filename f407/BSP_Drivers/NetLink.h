@@ -15,7 +15,7 @@ extern "C" {
 #define NET_MODE_REMOTE 1  /* 听上位机 P 命令 */
 
 /* 版本号：上位机发 Q 时回给 S3，Backup.c 也拿它算印章版本 */
-#define NET_FW_VERSION "f4-v7"
+#define NET_FW_VERSION "f4-v8"
 
 /* 链路参数 */
 #define NET_RX_BUF_SIZE 512U      /* 115200 下约 44ms 的缓冲，够一次扇区擦除用 */
@@ -26,6 +26,11 @@ extern "C" {
 
 /** 初始化：接管 USART1（MX_USART1_UART_Init 之后再调）+ 启动 DMA 接收 */
 void NetLink_Init(void);
+
+/**
+ * @brief 创建发送队列与 TX 任务（调度器启动后、由 netTask 调用一次）
+ */
+void NetLink_TxStart(void);
 
 /** 在主循环/任务里周期调用：取 DMA 缓冲区、拆行、解析 */
 void NetLink_Poll(void);

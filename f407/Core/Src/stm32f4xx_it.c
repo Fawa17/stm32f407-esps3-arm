@@ -19,6 +19,7 @@
 
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "usart.h"
 #include "stm32f4xx_it.h"
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
@@ -141,6 +142,10 @@ void DebugMon_Handler(void) {
     /* USER CODE END DebugMonitor_IRQn 1 */
 }
 
+/* USER CODE BEGIN 1 */
+
+/* USER CODE END 1 */
+
 /******************************************************************************/
 /* STM32F4xx Peripheral Interrupt Handlers                                    */
 /* Add here the Interrupt Handlers for the used peripherals.                  */
@@ -161,6 +166,15 @@ void TIM4_IRQHandler(void) {
     /* USER CODE END TIM4_IRQn 1 */
 }
 
+/**
+ * @brief  串口 1 中断：USART1_TX 的 DMA 发完后，HAL 会打开 TC 中断，
+ *         在这里通知发送任务"这一帧真的出去了"。
+ * @note   之前没有这个函数、也没有使能 USART1 的 NVIC，导致 TX 完成回调
+ *         永远不会触发，发送任务每次都要等满 NET_TX_TIMEOUT_MS 再 Abort。
+ */
+void USART1_IRQHandler(void) {
+    HAL_UART_IRQHandler(&huart1);
+}
 /* USER CODE BEGIN 1 */
 
 /* USER CODE END 1 */

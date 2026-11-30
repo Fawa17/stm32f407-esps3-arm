@@ -9,6 +9,7 @@ extern "C" {
 
 #include "main.h"
 #include <stdint.h>
+#include "RobotArm.h"
 
 /** 初始化 W25Q16 并尝试载入参数（有效就应用到 RobotArm） 1 = Flash 可用但没有有效参数（用默认值）
  */

@@ -22,6 +22,16 @@
 #define GESTURE_PERIOD_MS 20  /* 50Hz 控制周期 */
 #define GESTURE_DEADBAND 3.0f /* 死区（度），抑制手抖 */
 
+/* ---- 体感平滑参数 ----
+ * 以前是"每 20ms 把映射结果直接写成目标角"，IMU 的残余噪声会让目标角
+ * 一跳一跳，手臂看起来像抽筋。现在加三级处理：
+ *   1) 一阶低通（时间常数约 0.1s），把 50Hz 的噪声抹平；
+ *   2) 速率限幅，手抖再大也不会让目标角一步跨很大；
+ *   3) 发送死区，变化不到 0.6° 就不写目标，避免每拍都去搅动插补器。 */
+#define GESTURE_SMOOTH 0.18f       /* 每拍靠近目标的比例（50Hz 下约 0.1s 时间常数） */
+#define GESTURE_MAX_DPS 150.0f     /* 目标角最大变化速度（度/秒） */
+#define GESTURE_SEND_DEADBAND 0.6f /* 目标变化小于这个就不写 */
+
 /* ---- 姿态 → 关节 映射增益：正负号代表方向，若某个关节转向相反，把它取负即可 ---- */
 #define BASE_GAIN 1.20f         /* 左右倾斜 → 底座旋转 */
 #define SHOULDER_GAIN 1.20f     /* 前后俯仰 → 大臂抬落（抬头=抬臂） */
@@ -419,17 +429,51 @@ static uint8_t Shake_Detect(float dyn_g) {
 #endif /* SHAKE_ENABLE */
 
 /* ===================== 姿态 → 关节角度 ===================== */
-static uint8_t Map_Joint(float delta_deg, float gain, int16_t min_deg, int16_t max_deg) {
+/* 软死区：|x|<=db 返回 0；超过之后返回 (|x|-db) 且保持符号，函数在 0 处连续 */
+static float Soft_Deadband(float x, float db) {
+    float ax = fabsf(x);
+
+    if (ax <= db) {
+        return 0.0f;
+    }
+    ax -= db;
+    return (x >= 0.0f) ? ax : -ax;
+}
+
+/* 浮点版映射：不取整，留给后面的平滑/限速处理（取整会在低速时变成台阶） */
+static float Map_JointF(float delta_deg, float gain, int16_t min_deg, int16_t max_deg) {
     float angle = (float)ROBOTARM_NEUTRAL + delta_deg * gain;
 
     if (angle < (float)min_deg)
         angle = (float)min_deg;
     if (angle > (float)max_deg)
         angle = (float)max_deg;
-    return (uint8_t)(angle + 0.5f);
+    return angle;
 }
 
 /* ===================== 体感控制主流程 ===================== */
+/* 体感统计：读成功/读失败/写目标次数。现场判断"体感有没有插手"用，静止时应为 0 增长。 */
+static volatile uint32_t s_read_ok;
+static volatile uint32_t s_read_fail;
+static volatile uint32_t s_gesture_writes;
+
+/* 体感输出的平滑状态：s_g_out 是"经低通/限速后"的关节角，s_g_sent 是上次真正写下去的值 */
+static float s_g_out[ROBOTARM_AXIS_NUM];
+static float s_g_sent[ROBOTARM_AXIS_NUM];
+static uint8_t s_g_out_valid;
+
+void MPU6050_GetStats(uint32_t *read_ok, uint32_t *read_fail, uint32_t *writes) {
+    if (read_ok != NULL) {
+        *read_ok = s_read_ok;
+    }
+    if (read_fail != NULL) {
+        *read_fail = s_read_fail;
+    }
+    if (writes != NULL) {
+        *writes = s_gesture_writes;
+    }
+}
+
 uint8_t MPU6050_GestureInit(void) {
     uint8_t i;
 
@@ -499,43 +543,95 @@ void MPU6050_GestureStep(void) {
      * 目标角度由 NetLink 从串口下发（ESP8266/MQTT），这里不再覆盖它；
      * PWM 插值由 armTask 独立完成，与本函数无关 */
     if (NetLink_GetMode() != NET_MODE_GESTURE) {
+        s_g_out_valid = 0U; /* 下次进体感时重新贴合当前手姿，避免"慢慢扫过去" */
         return;
     }
 
     /* ---- 2. 采样 + 解算 ---- */
     if (MPU6050_ReadRaw(&d)) {
+        s_read_ok++;
         MPU6050_UpdateAttitude(&d, dt);
+
+        /* 合理性闸门：模块没插、信号线被拔、I2C 上拉丢失时，总线上读到的是随机字节，
+           但 HAL 仍可能"成功"返回。这种数据会让体感模式算出乱七八糟的目标角，
+           表现就是手臂乱走、夹爪自己开合。重力分量必然在 1g 附近，角度也不会
+           超过 ±90°，不满足就整拍丢弃，保持上一时刻姿态。 */
+        if (fabsf(d.dyn_g) > 1.00f) {
+            s_read_fail++;
+            return;
+        }
+        {
+            /* 再卡一道下限：总线读成全 0 时 dyn_g 恰好是 -1.0，上面那条漏得过去 */
+            float acc_g = sqrtf((float)d.ax * (float)d.ax + (float)d.ay * (float)d.ay +
+                                (float)d.az * (float)d.az) /
+                          ACC_LSB_PER_G;
+            if ((acc_g < 0.30f) || (fabsf(d.pitch) > 90.0f) || (fabsf(d.roll) > 90.0f)) {
+                s_read_fail++;
+                return;
+            }
+        }
 
         pitch = d.pitch - s_ref_pitch;
         roll = d.roll - s_ref_roll;
         yaw = s_yaw;
 
-        /* 死区：小于 3° 的细微抖动直接当 0，避免机械臂“抽筋” */
-        if (fabsf(pitch) < GESTURE_DEADBAND)
-            pitch = 0.0f;
-        if (fabsf(roll) < GESTURE_DEADBAND)
-            roll = 0.0f;
-        if (fabsf(yaw) < GESTURE_DEADBAND)
-            yaw = 0.0f;
+        /* 软死区：<3° 当 0，越过 3° 之后从 0 连续长起来（不是直接跳到 3°）。
+         * 硬死区会在门槛处产生一个台阶，手刚过门槛时目标角就"跳"一下，
+         * 这是体感模式看起来一顿一顿的一个重要来源。 */
+        pitch = Soft_Deadband(pitch, GESTURE_DEADBAND);
+        roll = Soft_Deadband(roll, GESTURE_DEADBAND);
+        yaw = Soft_Deadband(yaw, GESTURE_DEADBAND);
 
         /* ---- 3. 映射到 6 个关节（先整组算出来，再统一写目标） ---- */
-        uint8_t tgt[ROBOTARM_AXIS_NUM];
+        float want[ROBOTARM_AXIS_NUM];
+        uint8_t i;
 
-        tgt[ARM_BASE] = Map_Joint(roll, BASE_GAIN, BASE_MIN_DEG, BASE_MAX_DEG);
-        tgt[ARM_SHOULDER] = Map_Joint(pitch, SHOULDER_GAIN, SHOULDER_MIN_DEG, SHOULDER_MAX_DEG);
-        tgt[ARM_ELBOW] = Map_Joint(pitch, ELBOW_GAIN, ELBOW_MIN_DEG, ELBOW_MAX_DEG);
-        tgt[ARM_WRIST_PITCH] = Map_Joint(pitch, WRIST_PITCH_GAIN, WRIST_P_MIN_DEG, WRIST_P_MAX_DEG);
-        tgt[ARM_WRIST_ROLL] = Map_Joint(yaw, WRIST_ROLL_GAIN, WRIST_R_MIN_DEG, WRIST_R_MAX_DEG);
-        tgt[ARM_GRIPPER] = s_grip_target;
+        /* 先算"手现在要求的角度"（浮点，不取整） */
+        want[ARM_BASE] = Map_JointF(roll, BASE_GAIN, BASE_MIN_DEG, BASE_MAX_DEG);
+        want[ARM_SHOULDER] = Map_JointF(pitch, SHOULDER_GAIN, SHOULDER_MIN_DEG, SHOULDER_MAX_DEG);
+        want[ARM_ELBOW] = Map_JointF(pitch, ELBOW_GAIN, ELBOW_MIN_DEG, ELBOW_MAX_DEG);
+        want[ARM_WRIST_PITCH] =
+            Map_JointF(pitch, WRIST_PITCH_GAIN, WRIST_P_MIN_DEG, WRIST_P_MAX_DEG);
+        want[ARM_WRIST_ROLL] = Map_JointF(yaw, WRIST_ROLL_GAIN, WRIST_R_MIN_DEG, WRIST_R_MAX_DEG);
+        want[ARM_GRIPPER] = (float)s_grip_target;
+
+        /* 第一次进入体感：直接贴合，不做过渡，避免从上一次的残留角度扫过来 */
+        if (s_g_out_valid == 0U) {
+            for (i = 0; i < ROBOTARM_AXIS_NUM; i++) {
+                s_g_out[i] = want[i];
+                s_g_sent[i] = want[i];
+            }
+            s_g_out_valid = 1U;
+        }
+
+        /* 低通 + 速率限幅 */
+        {
+            float max_step = GESTURE_MAX_DPS * dt;
+
+            for (i = 0; i < ROBOTARM_AXIS_NUM; i++) {
+                float diff = want[i] - s_g_out[i];
+                float step = diff * GESTURE_SMOOTH;
+
+                if (step > max_step) {
+                    step = max_step;
+                } else if (step < -max_step) {
+                    step = -max_step;
+                }
+                s_g_out[i] += step;
+            }
+        }
 
 #if SHAKE_ENABLE
         /* 摇一摇：必须先“六轴都到位且目标 ≥SHAKE_IDLE_MS 没变化”才允许识别，
            否则机械臂自身的运动/舵机抖动会把加速度顶过门槛，夹爪就会一直开合 */
         static uint8_t s_prev[ROBOTARM_AXIS_NUM] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
         static uint32_t s_idle_ms = 0;
-        uint8_t i;
+        uint8_t tgt[ROBOTARM_AXIS_NUM];
         uint8_t same = 1U;
 
+        for (i = 0; i < ROBOTARM_AXIS_NUM; i++) {
+            tgt[i] = (uint8_t)(s_g_out[i] + 0.5f);
+        }
         for (i = 0; i < ROBOTARM_AXIS_NUM; i++) {
             if (tgt[i] != s_prev[i])
                 same = 0U;
@@ -552,7 +648,16 @@ void MPU6050_GestureStep(void) {
         }
 #endif
 
-        RobotArm_SetTargets(tgt);
+        /* 只有变化够大才写目标：静止时一个字节都不写，插补器就不会被来回搅动 */
+        for (i = 0; i < ROBOTARM_AXIS_NUM; i++) {
+            if (fabsf(s_g_out[i] - s_g_sent[i]) >= GESTURE_SEND_DEADBAND) {
+                RobotArm_SetTargetF(i, s_g_out[i]);
+                s_g_sent[i] = s_g_out[i];
+                s_gesture_writes++;
+            }
+        }
+    } else {
+        s_read_fail++;
     }
     /* 读取失败（接线松动/干扰）时不做任何改动，机械臂保持上一时刻姿态 */
 

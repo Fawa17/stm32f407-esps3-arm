@@ -2,6 +2,8 @@
  * OLED 状态监视器（硬件 I2C1） 硬件：PB6 = I2C1_SCL，PB7 = I2C1_SDA（CubeMX 配成 AF4 开漏，400kHz）
  */
 #include "OLED.h"
+#include "Watchdog.h"
+#include "FreeRTOS.h"
 #include "oled_font.h"
 
 #include <stdarg.h>
@@ -180,30 +182,12 @@ void OLED_Text(uint8_t line, const char *fmt, ...) {
 
 /* ============================ 状态监视画面 ============================ */
 
-/* 把浮点转成“整数第十度”，避免依赖 printf 的浮点支持 */
-static int16_t OLED_F10(float v) {
-    float t = v * 10.0f;
-
-    if (t > 32767.0f)
-        t = 32767.0f;
-    if (t < -32767.0f)
-        t = -32767.0f;
-
-    return (int16_t)(t >= 0.0f ? (t + 0.5f) : (t - 0.5f));
-}
-
-/* 打印 "+12.3" / "-4.5" 这样的定点数 */
-static void OLED_TextF10(uint8_t line, const char *label, float v) {
-    int16_t t = OLED_F10(v);
-    int16_t a = (int16_t)(t >= 0 ? t : -t);
-
-    OLED_Text(line, "%s%s%d.%d", label, (t < 0) ? "-" : "+", a / 10, a % 10);
-}
-
 void OLED_StatusTask(void) {
     float pitch = 0.0f;
     float roll = 0.0f;
     float yaw = 0.0f;
+    uint8_t ang[ROBOTARM_AXIS_NUM];
+    uint16_t us[ROBOTARM_AXIS_NUM];
     uint8_t mode = NetLink_GetMode();
     uint8_t alive = NetLink_LinkAlive();
 
@@ -217,26 +201,31 @@ void OLED_StatusTask(void) {
     OLED_Text(0, "ARM  LINK:%s", alive ? "OK " : "---");
     OLED_Text(1, "MODE:%s", mode ? "REMOTE" : "GESTURE");
 
-    OLED_Text(2, "B%3u S%3u E%3u", (unsigned)RobotArm_GetAngle(ARM_BASE),
-              (unsigned)RobotArm_GetAngle(ARM_SHOULDER), (unsigned)RobotArm_GetAngle(ARM_ELBOW));
+    /* 一次持锁拷出 6 角度 + 6 脉宽：以前 12 次单独取数，读到的是 12 个时刻，
+     * 屏上会出现"角度和脉宽对不上"的假象 */
+    RobotArm_Snapshot(ang, us);
 
-    OLED_Text(3, "P%3u R%3u G%3u", (unsigned)RobotArm_GetAngle(ARM_WRIST_PITCH),
-              (unsigned)RobotArm_GetAngle(ARM_WRIST_ROLL),
-              (unsigned)RobotArm_GetAngle(ARM_GRIPPER));
+    OLED_Text(2, "B%3u S%3u E%3u", (unsigned)ang[ARM_BASE], (unsigned)ang[ARM_SHOULDER],
+              (unsigned)ang[ARM_ELBOW]);
+
+    OLED_Text(3, "P%3u R%3u G%3u", (unsigned)ang[ARM_WRIST_PITCH], (unsigned)ang[ARM_WRIST_ROLL],
+              (unsigned)ang[ARM_GRIPPER]);
 
     /* 第 4、5 行显示"实际下发的脉宽(µs)"：中位应该是 1500 1500 1500。
      * 这是排查"上电没回中位"的关键证据 —— 屏上是 1500 但舵机不动，就是硬件侧。 */
-    OLED_Text(4, "us%4u%5u%5u", (unsigned)RobotArm_GetPulseUs(ARM_BASE),
-              (unsigned)RobotArm_GetPulseUs(ARM_SHOULDER),
-              (unsigned)RobotArm_GetPulseUs(ARM_ELBOW));
-    OLED_Text(5, "us%4u%5u%5u", (unsigned)RobotArm_GetPulseUs(ARM_WRIST_PITCH),
-              (unsigned)RobotArm_GetPulseUs(ARM_WRIST_ROLL),
-              (unsigned)RobotArm_GetPulseUs(ARM_GRIPPER));
+    OLED_Text(4, "us%4u%5u%5u", (unsigned)us[ARM_BASE], (unsigned)us[ARM_SHOULDER],
+              (unsigned)us[ARM_ELBOW]);
+    OLED_Text(5, "us%4u%5u%5u", (unsigned)us[ARM_WRIST_PITCH], (unsigned)us[ARM_WRIST_ROLL],
+              (unsigned)us[ARM_GRIPPER]);
 
-    OLED_TextF10(6, "pitch:", pitch);
-
-    OLED_Text(7, "CMD:%lu ERR:%lu", (unsigned long)NetLink_GetCmdCount(),
-              (unsigned long)NetLink_GetErrCount());
+    /* 第 6 行：CCR 写入次数 + 上次复位原因。排查"手臂自己动"就看这一行：
+     *   CMD 在涨  -> 上位机在下命令（查 S3 侧的 P 帧）
+     *   CCR 在涨  -> 固件在写脉宽（查目标角为什么变）
+     *   RST=IWDG  -> 复位循环：每次复位都会把六路重新拉到 90°，看起来就是频繁抽动
+     * 两个计数都不涨、手臂还在动，就是纯电气（信号线/电源/舵机）。 */
+    OLED_Text(6, "CCR:%lu %s", (unsigned long)RobotArm_CcrWrites(), Watchdog_ResetCauseStr());
+    OLED_Text(7, "C:%lu H:%u", (unsigned long)NetLink_GetCmdCount(),
+              (unsigned)xPortGetFreeHeapSize());
 
     OLED_Update();
 }

@@ -36,8 +36,11 @@ extern "C" {
 #define SERVO_MAX_US 2500 /* 180° 对应脉宽 */
 
 /* 每格多少纳秒。100/0.1us 只有在 5ms 周期下才放得进 16 位 ARR
- * （20ms/0.1us = 200000 > 65535），所以默认 500。 */
-#define SERVO_TICK_NS 500
+ * （20ms/0.1us = 200000 > 65535）。
+ * 2026-11-28：从 500(0.5us) 临时改回 1000(1us) 做对比实验——
+ * 目的是验证"到位后微抖"是不是来自 0.5us 这一格的分辨率。
+ * 1us 时 PSC=83、ARR=19999，角分辨率约 0.09°，对模拟舵机完全够用。 */
+#define SERVO_TICK_NS 1000
 #define SERVO_TIM_CLK_HZ 84000000UL
 #define SERVO_TICKS_PER_US (1000UL / SERVO_TICK_NS)
 #define SERVO_PSC ((SERVO_TIM_CLK_HZ / (1000000000UL / SERVO_TICK_NS)) - 1UL)
@@ -46,8 +49,10 @@ extern "C" {
 #define SERVO_MAX_TICKS (SERVO_MAX_US * SERVO_TICKS_PER_US)
 
 /* 变化小于这个就不写 CCR。以前每拍都写 ±1 格的抖动值，舵机会一直纠偏 -> 嗡嗡响。
- * 4 格 = 2us ≈ 0.18 度，比舵机自身死区小，不影响定位。 */
-#define SERVO_WRITE_DEADBAND_TICKS 4U
+ * 死区按"物理时间"定：这类模拟舵机在 20ms 周期下的自身死区约 4us，
+ * 所以 0.5us/格时是 8 格，1us/格时是 4 格——两者都是 4us，不随分辨率变化。
+ * 比它更细的修正舵机分辨不出来，只会"过冲一格再回来"，表现成到位后持续微抖。 */
+#define SERVO_WRITE_DEADBAND_TICKS (4U * SERVO_TICKS_PER_US)
 
 /* 16 位 ARR 上限检查：超了编译器直接报错，免得现场才发现脉冲周期不对 */
 #if (SERVO_ARR > 65535UL)
@@ -56,8 +61,17 @@ extern "C" {
 
 #define ROBOTARM_START_GAP_MS                                                                      \
     200 /* 上电时每路舵机的使能间隔：分时上电，避免 6 路同时启动的冲击电流 */
-#define ROBOTARM_ACCEL_DPS2 400   /* 默认加速度（度/秒²）：越小越柔和，电流冲击也越小 */
-#define ROBOTARM_CENTER_MS 1500   /* 上电回中位的总时长（线性插值，六轴同时到位） */
+/* 六轴错峰起步：第 i 轴比第 0 轴晚 i*STAGGER_MS 才开始加速。
+ * 目的不是好看，而是把六个舵机的启动电流错开——六路同时起步的峰值
+ * 电流是单路的 6 倍，5V 会被拉塌，表现就是"一动就抽"。 */
+/* 收尾降速：进入最后 LAND_ZONE_DEG 度时把这个轴的速度上限线性压到 LAND_DPS。
+ * 到位瞬间"抽一下"多数是刹停回弹：速度越高，停下时舵机吃的冲击越大。
+ * 最后几度慢下来，停下时动能接近 0，回弹就小得多（代价是到位慢 100~200ms）。 */
+#define ROBOTARM_LAND_ZONE_DEG 5.0f
+#define ROBOTARM_LAND_DPS 40.0f
+
+#define ROBOTARM_STAGGER_MS 40U
+#define ROBOTARM_ACCEL_DPS2 250   /* 默认加速度（度/秒²）：越小越柔和，电流冲击也越小 */
 #define ROBOTARM_JERK_STEPS 6     /* S 曲线：加速度从 0 爬到最大用几拍（越大越柔，起停冲击越小） */
 #define ROBOTARM_SOFT_ZONE_DEG 12 /* 边界降速：目标角离限位小于这个度数时开始限速 */
 #define ROBOTARM_SOFT_PCT 30      /* 贴到限位时最多只给额定的百分比（30 = 三成速度） */
@@ -67,16 +81,11 @@ extern "C" {
 /** 建互斥量，必须在 osKernelStart 之前（MX_FREERTOS_Init 里）调 */
 void RobotArm_CreateLock(void);
 
-/** 初始化：逐路使能 PWM，再在 ROBOTARM_CENTER_MS 内线性回中位（阻塞）。 已经在中位就直接返回。 */
+/** 初始化：逐路使能 PWM（每路间隔 ROBOTARM_START_GAP_MS），六路输出中位 90°，手臂自行回到中位。 */
 void RobotArm_Init(void);
 
 /** 仅启动 PWM（逐路使能，首次调用时带软启动间隔；不改变目标角度） */
 void RobotArm_StartPWM(void);
-
-/**
- * 填上电时机械臂实际停的姿势（必须在 Init 之前调），上电就不会跳。
- */
-void RobotArm_SetBootPose(const uint8_t angle[ROBOTARM_AXIS_NUM]);
 
 /** 设置某个关节的软件限位（单位：度），用于防止结构干涉/堵转 */
 void RobotArm_SetLimit(uint8_t axis, uint8_t min_deg, uint8_t max_deg);
@@ -131,7 +140,11 @@ uint8_t RobotArm_WaitReached(uint16_t timeout_ms);
 /** 读取关节当前（插值中的）角度 */
 uint8_t RobotArm_GetAngle(uint8_t axis);
 /* 读当前下发的脉宽(us)，给 OLED 看看到底有没有真的给 1500 */
+uint32_t RobotArm_CcrWrites(void);
 uint16_t RobotArm_GetPulseUs(uint8_t axis);
+
+/* 6 轴角度 + 实际下发脉宽，一次拷全（持锁），OLED/统计用 */
+void RobotArm_Snapshot(uint8_t angle[ROBOTARM_AXIS_NUM], uint16_t pulse[ROBOTARM_AXIS_NUM]);
 
 /** 阻塞式动作组：duration_ms 内六轴一起走到目标 */
 void RobotArm_MoveSync(const uint8_t angle[ROBOTARM_AXIS_NUM], uint16_t duration_ms);

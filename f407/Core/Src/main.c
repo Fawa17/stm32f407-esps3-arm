@@ -32,6 +32,7 @@
 #include "OLED.h"
 #include "Param.h"
 #include "Backup.h"
+#include "Watchdog.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -73,6 +74,11 @@ void MX_FREERTOS_Init(void);
  */
 int main(void) {
     /* USER CODE BEGIN 1 */
+    /* 引导程序可能有路径把 PRIMASK 留着，进来先确保中断打开 */
+    __enable_irq();
+    /* HAL 的毫秒时基是 TIM4（见 stm32f4xx_hal_timebase_tim.c），SysTick 只归 FreeRTOS 用。
+     * 引导程序退出时 SysTick 可能还开着，这里先关掉，等 xPortStartScheduler() 自己配好。 */
+    SysTick->CTRL = 0U;
     /* IAP：应用被引导程序拷到 0x08010000，中断向量表必须跟着搬。
        这一行要放在 HAL_Init() 之前（HAL_Init 里会开中断），否则第一次中断会跳到引导程序的向量。 */
     SCB->VTOR = 0x08010000U;
@@ -85,11 +91,19 @@ int main(void) {
     HAL_Init();
 
     /* USER CODE BEGIN Init */
+    /* 先把这次上电的复位原因记下来（IWDG / POR / PIN …）再清标志：
+     * 手臂"自己动"如果是复位循环造成的，OLED 上会一直显示 IWDG。 */
+    Watchdog_CaptureResetCause();
 
+    /* 看门狗先开上（约 33s 窗口）。WdTask 要等调度器起来 2 秒才接管，
+     * 这中间几秒的初始化如果死循环，没有狗就永远不会复位。开完立刻按阶段喂，
+     * 窗口在 WdTask 里再收紧到 6s。 */
+    Watchdog_StartEarly();
     /* USER CODE END Init */
 
     /* Configure the system clock */
     SystemClock_Config();
+    Watchdog_FeedRaw();
 
     /* USER CODE BEGIN SysInit */
 
@@ -104,37 +118,53 @@ int main(void) {
     MX_USART2_UART_Init();
     MX_USART3_UART_Init();
     MX_I2C1_Init();
+    Watchdog_FeedRaw();
+
+    /* CMSIS-RTOS2 的规矩：先 osKernelInitialize()，再创建任务/队列/互斥量。
+     * 提前放在这里，后面的初始化函数想建 RTOS 对象也不会踩到未初始化的内核。 */
+    osKernelInitialize();
     /* USER CODE BEGIN 2 */
 
-    /* 0. 串口链路（ESP32-S3）：USART1 异步 115200 + DMA2_Stream2 循环接收。
-     *    先开它，这样即使后面回中位要 2 秒多，上位机发的命令也不会丢（DMA 缓冲着）。 */
+    /* 串口链路（ESP32-S3）：USART1 异步 115200 + DMA2_Stream2 循环接收。
+     * 先开它，后面初始化哪怕要一两秒，上位机发的命令也留在 DMA 缓冲里不会丢。 */
     NetLink_Init();
+    Watchdog_FeedRaw();
 
-    /* 0.5 OLED 状态屏（I2C1，PB6/PB7）：屏没接也不影响机械臂，只是不显示 */
+    /* 0.2 OLED 状态屏（I2C1，PB6/PB7）：屏没接也不影响机械臂，只是不显示 */
     (void)OLED_Init();
+    Watchdog_FeedRaw();
 
-    /* 0.8 从板载 W25Q16 读回标定表/速度（没有芯片或数据无效就用默认值，
+    /* 0.3从板载 W25Q16 读回标定表/速度（没有芯片或数据无效就用默认值，
      *     不影响后续流程）。放在 RobotArm_Init 之前，这样回中位就已经按标定走。 */
     (void)Param_Init();
+    Watchdog_FeedRaw();
 
-    /* 0.9 固件备份区（W25Q16）：读备份头，供"新固件起不来就回滚"用。
+    /* 0.4固件备份区（W25Q16）：读备份头，供"新固件起不来就回滚"用。
      *     没插芯片时返回 1，健康印章照样会盖（只是没法回滚），其余功能不受影响。 */
     (void)Backup_Init();
+    Watchdog_FeedRaw();
 
-    /* 1. 六路 PWM 分时软启动（每路间隔 200ms，避免 6 个舵机同时启动的冲击电流）
-     * 2. 在 1.5s 内线性插值把六轴送回中位 90°（阻塞，走完才继续） */
+    /* 六路 PWM 分时软启动（每路间隔 200ms，避免 6 个舵机同时启动的冲击电流），
+     * 六轴目标角直接给中位 90°；开环舵机会以自身速度转过去，软件没法限速。 */
     RobotArm_Init();
+    Watchdog_FeedRaw();
 
     /* 3. MPU6050 初始化 + 陀螺零偏校准（约 0.4s，此时传感器要静止）
      * 4. 把当前姿势记为体感中位基准（约 0.2s，期间不要动）+ 夹爪张开
-     * 传感器没接好时每秒重试一次，期间照常响应网络命令（不会死机跑飞） */
-    while (MPU6050_GestureInit() != 0) {
+     * 传感器没接好时每秒重试一次，最多 10 次；之后即使传感器缺席也照常启动，
+     * 遥控模式不受影响（体感要等下次上电重新识别）。这样传感器坏了不会把
+     * 整个系统挡在调度器外面，也不会一直拖在初始化里。 */
+    for (uint8_t attempt = 0U; attempt < 10U; attempt++) {
         uint8_t k;
 
-        /* 约 1s，期间保持 20ms 拍子服务网络命令 */
+        if (MPU6050_GestureInit() == 0) {
+            break;
+        }
+        /* 约 1s，期间保持 20ms 拍子服务网络命令并喂狗 */
         for (k = 0; k < 50U; k++) {
             NetLink_Poll();
             RobotArm_Update();
+            Watchdog_FeedRaw();
             HAL_Delay(20);
         }
     }
@@ -144,7 +174,6 @@ int main(void) {
     /* USER CODE END 2 */
 
     /* Init scheduler */
-    osKernelInitialize(); /* Call init function for freertos objects (in cmsis_os2.c) */
     MX_FREERTOS_Init();
 
     /* Start scheduler */

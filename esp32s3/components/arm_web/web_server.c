@@ -10,6 +10,7 @@
 #include "freertos/task.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
+#include "esp_app_format.h"
 #include "esp_ota_ops.h"
 #include "esp_system.h"
 #include "esp_timer.h"
@@ -67,27 +68,65 @@ esp_err_t h_root(httpd_req_t *req) {
     return httpd_resp_send(req, (const char *)index_html_start, len);
 }
 
+/* 定义在文件后半段，h_state 里要用，先声明 */
+void bytes_to_hex(const uint8_t *d, size_t n, char *out);
+uint32_t crc32_update(uint32_t crc, const uint8_t *p, size_t n);
+
 esp_err_t h_state(httpd_req_t *req) {
     req_log(req);
     /* 用当前模型姿态正解一次，把末端坐标一起报出来（网页上实时显示） */
 
     float tx = 0.0f, ty = 0.0f, tz = 0.0f;
     ArmIK_FK(s_model[0], s_model[1], s_model[2], s_model[3], &tx, &ty, &tz);
-    char b[320];
+    char b[512];
+    char s3_build[40];
+    char s3_sha[17];
+    char s3_page[12];
+    uint32_t dbg_ccr = 0;
+    uint32_t dbg_gw = 0;
+    uint32_t dbg_ok = 0;
+    uint32_t dbg_fail = 0;
+    link_fw_t fw_info;
+    const esp_app_desc_t *app = esp_app_get_description();
+
+    link_get_fw_info(&fw_info);
+    /* app->date 是 esp_app_desc 里编进库的构建日期，库不重编它就一直是旧的（会误导"没升级"）。
+     * 这里改用本文件的编译时间：只要 web_server.c 参与重编，这个时间就会变。 */
+    snprintf(s3_build, sizeof(s3_build), "%s %s", __DATE__, __TIME__);
+    /* app_elf_sha256 是 32 字节二进制，直接 "%s" 会把引号/反斜杠/控制字符一起塞进 JSON */
+    bytes_to_hex((const uint8_t *)app->app_elf_sha256, 8, s3_sha);
+    link_get_dbg(&dbg_ccr, &dbg_gw, &dbg_ok, &dbg_fail);
+    uint32_t dbg_cmd = 0;
+    uint32_t dbg_heap = 0;
+    char dbg_rst[8] = "?";
+    link_get_dbg_ext(&dbg_cmd, &dbg_heap, dbg_rst, sizeof(dbg_rst));
+    {
+        /* 内嵌网页的 CRC：页面改一个字它就会变，比"固件版本号"更能证明网页换没换 */
+        size_t page_len = (size_t)(index_html_end - index_html_start);
+        uint32_t page_crc = ~crc32_update(0xFFFFFFFFu, index_html_start, page_len);
+        snprintf(s3_page, sizeof(s3_page), "%08lX", (unsigned long)page_crc);
+    }
     snprintf(b, sizeof(b),
              "{\"mode\":%d,\"angles\":[%d,%d,%d,%d,%d,%d],\"link\":%d,"
-             "\"cmd\":%lu,\"err\":%lu,\"fw\":\"%s\",\"ip\":\"%s\",\"mirror\":%d,"
-             "\"stm32\":\"%s\",\"retry\":%d,\"retry_fail\":%d,"
+             "\"sent\":%lu,\"err\":%lu,\"fw\":\"%s\",\"ip\":\"%s\",\"mirror\":%d,"
+             "\"stm32\":\"%s\",\"stm32_size\":%lu,\"stm32_crc\":\"%08lX\","
+             "\"stm32_build\":\"%s\",\"s3_build\":\"%s\",\"s3_sha\":\"%s\",\"s3_page\":\"%s\","
+             "\"dbg\":[%lu,%lu,%lu,%lu],\"cmd\":%lu,\"heap\":%lu,\"rst\":\"%s\","
+             "\"retry\":%d,\"retry_fail\":%d,"
              "\"xyz\":[%.1f,%.1f,%.1f]}",
-             (int)s_mode, s_angles[0], s_angles[1], s_angles[2], s_angles[3], s_angles[4],
-             s_angles[5], link_ok() ? 1 : 0, (unsigned long)s_cmd_cnt, (unsigned long)s_err_cnt,
-             FW_TAG, cur_ip_str(), s_mirror, s_stm32_fw[0] ? s_stm32_fw : "-", s_retry_cnt,
+             (int)(s_mode_valid ? s_mode : -1), s_angles[0], s_angles[1], s_angles[2], s_angles[3],
+             s_angles[4], s_angles[5], link_ok() ? 1 : 0, (unsigned long)s_cmd_cnt,
+             (unsigned long)s_err_cnt, FW_TAG, cur_ip_str(), s_mirror,
+             fw_info.fw[0] ? fw_info.fw : "-", (unsigned long)fw_info.size,
+             (unsigned long)fw_info.crc, fw_info.build, s3_build, s3_sha, s3_page,
+             (unsigned long)dbg_ccr, (unsigned long)dbg_gw, (unsigned long)dbg_ok,
+             (unsigned long)dbg_fail, (unsigned long)dbg_cmd, (unsigned long)dbg_heap, dbg_rst, s_retry_cnt,
              s_retry_fail, (double)tx, (double)ty, (double)tz);
     return reply_json(req, 200, b);
 }
 
 bool iap_busy_reject(httpd_req_t *req) {
-    if (!s_busy_iap) {
+    if (!arm_updating()) {
         return false;
     }
     reply_json(req, 409, "{\"ok\":0,\"err\":\"正在升级 STM32 固件，暂不接受运动指令\"}");
@@ -229,26 +268,16 @@ esp_err_t h_line(httpd_req_t *req) {
     if (ms > 4000) {
         ms = 4000;
     }
-    s_line_from[0] = s_cart_xyz[0];
-    s_line_from[1] = s_cart_xyz[1];
-    s_line_from[2] = s_cart_xyz[2];
-    s_line_to[0] = x;
-    s_line_to[1] = y;
-    s_line_to[2] = z;
-    s_line_pitch = tool;
-    s_line_auto = auto_tool;
-    s_line_ms = ms;
+    float from[3] = {s_cart_xyz[0], s_cart_xyz[1], s_cart_xyz[2]};
+    float to[3] = {x, y, z};
     s_line_err = 0;
-    s_line_gen++;
-    /* 让上一段插补任务知道"已经换人了" */
-
-    s_line_active = true;
+    (void)line_submit(from, to, tool, auto_tool, ms);
     char b[180];
     snprintf(b, sizeof(b),
              "{\"ok\":1,\"from\":[%.1f,%.1f,%.1f],\"to\":[%.1f,%.1f,%.1f],"
              "\"ms\":%d,\"steps\":%d}",
-             (double)s_line_from[0], (double)s_line_from[1], (double)s_line_from[2], (double)x,
-             (double)y, (double)z, ms, ms / LINE_STEP_MS);
+             (double)from[0], (double)from[1], (double)from[2], (double)x, (double)y, (double)z, ms,
+             ms / LINE_STEP_MS);
     return reply_json(req, 200, b);
 }
 
@@ -305,7 +334,10 @@ esp_err_t h_mode(httpd_req_t *req) {
      * 真正的 s_mode 等 STM32 的 ST/ST2/HB 回来再更新。
      */
 
-    link_send("M,%d", remote ? 1 : 0);
+    char cmd[8];
+    snprintf(cmd, sizeof(cmd), "M,%d", remote ? 1 : 0);
+    link_pend_track(cmd); /* 没回 OK 就自动重发，别指望一帧必达 */
+    link_send("%s", cmd);
     return reply_text(req, "OK");
 }
 
@@ -414,7 +446,7 @@ esp_err_t h_update_stm32(httpd_req_t *req) {
         return reply_json(req, 400, json);
     }
     ESP_LOGI(TAG, "开始给 STM32 刷固件：%u 字节", (unsigned)total);
-    s_busy_iap = true;
+    arm_updating_set(true);
     vTaskDelay(pdMS_TO_TICKS(80));
     /* 让在途的心跳命令先落地 */
     /*
@@ -428,14 +460,14 @@ esp_err_t h_update_stm32(httpd_req_t *req) {
         pose_send(park, 1200);
         vTaskDelay(pdMS_TO_TICKS(1400));
     }
-    /* 1) U：擦除暂存区 + 元数据区 */
+    /* 1) Update：擦除暂存区 + 元数据区 */
 
     snprintf(line, sizeof(line), "U,%u,0", (unsigned)total);
     link_send("%s", line);
     if (!link_wait_ack(IAP_U_TIMEOUT_MS)) {
         goto finish;
     }
-    /* 2) W：逐帧写数据 */
+    /* 2) Write：逐帧写数据 */
 
     while (done < total) {
         size_t want = total - done;
@@ -493,14 +525,14 @@ esp_err_t h_update_stm32(httpd_req_t *req) {
             ESP_LOGI(TAG, "  IAP %u/%u", (unsigned)done, (unsigned)total);
         }
     }
-    /* 3) E：校验 + 重启 */
+    /* 3) End：校验 + 重启 */
 
     crc = ~crc;
     snprintf(line, sizeof(line), "E,%lu", (unsigned long)crc);
     link_send("%s", line);
     ok = link_wait_ack(IAP_E_TIMEOUT_MS);
 finish:
-    s_busy_iap = false;
+    arm_updating_set(false);
     if (!ok) {
         snprintf(json, sizeof(json), "{\"ok\":0,\"err\":\"传输失败（到第 %u 字节）\",\"bytes\":%u}",
                  (unsigned)done, (unsigned)done);
@@ -524,7 +556,7 @@ esp_err_t h_iap_selftest(httpd_req_t *req) {
     bool ok;
     memset(z, 0xAA, sizeof(z));
     bytes_to_hex(z, sizeof(z), hex);
-    s_busy_iap = true;
+    arm_updating_set(true);
     off += snprintf(json + off, sizeof(json) - off, "{\"u_ok\":");
     snprintf(line, sizeof(line),
              "U,4096,0"); /* 必须 ≥ IAP_MIN_APP_SIZE(4096)，否则 STM32 直接回 ERR */
@@ -546,7 +578,7 @@ esp_err_t h_iap_selftest(httpd_req_t *req) {
                         (int)((esp_timer_get_time() - t0) / 1000), a ? "" : "!");
     }
     off += snprintf(json + off, sizeof(json) - off, "],\"ok\":%d}", ok ? 1 : 0);
-    s_busy_iap = false;
+    arm_updating_set(false);
     ESP_LOGI(TAG, "IAP 自检: %s", json);
     return reply_json(req, ok ? 200 : 500, json);
 }

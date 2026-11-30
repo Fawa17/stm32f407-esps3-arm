@@ -39,54 +39,23 @@ typedef struct {
     uint32_t channel;
 } ServoCh_t;
 
-/* 轴 3（腕部俯仰）默认走 PA3 = TIM2_CH4。
- * 如果 PA3 这个引脚坏了（舵机不响应、示波器/万用表看不到脉冲），
- * 把下面这行改成 1，轴 3 就自动改走 **PB1 = TIM3_CH4**（这个通道现在空着），
- * 只需把舵机信号线从 PA3 挪到 PB1，其它代码和接线都不用动。 */
-#define AXIS3_ON_PB1 0
-
 static const ServoCh_t s_ch[ROBOTARM_AXIS_NUM] = {
     {&htim2, TIM_CHANNEL_1}, /* 0 底座旋转   PA0 */
     {&htim2, TIM_CHANNEL_2}, /* 1 大臂俯仰   PA1 */
     {&htim2, TIM_CHANNEL_3}, /* 2 小臂俯仰   PA2 */
-#if AXIS3_ON_PB1
-    {&htim3, TIM_CHANNEL_4}, /* 3 腕部俯仰   PB1（PA3 损坏时的备用） */
-#else
     {&htim2, TIM_CHANNEL_4}, /* 3 腕部俯仰   PA3 */
-#endif
     {&htim3, TIM_CHANNEL_1}, /* 4 腕部旋转   PA6 */
     {&htim3, TIM_CHANNEL_2}, /* 5 夹爪开合   PA7 */
 };
-
-#if AXIS3_ON_PB1
-/* 把 PB1 配成 TIM3_CH4 的 PWM 输出。CubeMX 里没配 CH4，所以在这里补；
- * 不写进 tim.c 是为了 CubeMX 重新生成时不会被冲掉。 */
-static void Axis3_RemapToPB1(void) {
-    GPIO_InitTypeDef gpio = {0};
-    TIM_OC_InitTypeDef oc = {0};
-
-    __HAL_RCC_GPIOB_CLK_ENABLE();
-
-    gpio.Pin = GPIO_PIN_1;
-    gpio.Mode = GPIO_MODE_AF_PP;
-    gpio.Pull = GPIO_NOPULL;
-    gpio.Speed = GPIO_SPEED_FREQ_HIGH;
-    gpio.Alternate = GPIO_AF2_TIM3;
-    HAL_GPIO_Init(GPIOB, &gpio);
-
-    oc.OCMode = TIM_OCMODE_PWM1;
-    oc.Pulse = (SERVO_MIN_TICKS + SERVO_MAX_TICKS) / 2U;
-    oc.OCPolarity = TIM_OCPOLARITY_HIGH;
-    oc.OCFastMode = TIM_OCFAST_DISABLE;
-    (void)HAL_TIM_PWM_ConfigChannel(&htim3, &oc, TIM_CHANNEL_4);
-}
-#endif
 
 /* ===================== 状态（全部浮点，单位：度 / 度每秒 / 度每秒²） ===================== */
 static float s_pos[ROBOTARM_AXIS_NUM] = {90.0f, 90.0f, 90.0f, 90.0f, 90.0f, 90.0f};
 static float s_target[ROBOTARM_AXIS_NUM] = {90.0f, 90.0f, 90.0f, 90.0f, 90.0f, 90.0f};
 static float s_vel[ROBOTARM_AXIS_NUM] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
 static float s_acc[ROBOTARM_AXIS_NUM] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+
+/* 各轴允许开始运动的时刻（ms）：多轴命令时错峰起步，削掉启动电流峰值 */
+static uint32_t s_go_ms[ROBOTARM_AXIS_NUM];
 
 static uint8_t s_min_deg[ROBOTARM_AXIS_NUM] = {0, 0, 0, 0, 0, 0};
 static uint8_t s_max_deg[ROBOTARM_AXIS_NUM] = {180, 180, 180, 180, 180, 180};
@@ -104,15 +73,15 @@ static uint32_t s_tmax[ROBOTARM_AXIS_NUM] = {SERVO_MAX_TICKS, SERVO_MAX_TICKS, S
 
 /* 上次写进 CCR 的计数 + 有没有写过，配合下面的死区判断用 */
 static uint16_t s_ccr_last[ROBOTARM_AXIS_NUM];
+/* 统计口径：真正写进 CCR 的次数。静止时它应该一直不涨，
+ * 用来区分"固件在动"和"舵机自己在动"（现场排干扰用）。 */
+static volatile uint32_t s_ccr_writes;
 static uint8_t s_ccr_valid[ROBOTARM_AXIS_NUM];
 
 static uint8_t s_started = 0;
 static uint8_t s_moving = 0;
 
-/* 上电起始姿势（默认全 90） */
-static uint8_t s_boot[ROBOTARM_AXIS_NUM] = {90, 90, 90, 90, 90, 90};
-
-/* ===================== 内部工具 ===================== */
+/*舵机限位*/
 static uint8_t ClampDeg(uint8_t axis, int16_t deg) {
     if (deg < (int16_t)s_min_deg[axis])
         deg = (int16_t)s_min_deg[axis];
@@ -157,6 +126,7 @@ static void Servo_Write_deg(uint8_t axis, float deg) {
     s_ccr_last[axis] = (uint16_t)ticks;
     s_ccr_valid[axis] = 1U;
     __HAL_TIM_SET_COMPARE(s_ch[axis].htim, s_ch[axis].channel, ticks);
+    s_ccr_writes++;
 }
 
 static void Servo_Write(uint8_t axis, uint8_t angle) {
@@ -176,12 +146,8 @@ void RobotArm_StartPWM(void) {
     if (s_started)
         return;
 
-#if AXIS3_ON_PB1
-    Axis3_RemapToPB1(); /* 轴 3 改走 PB1：先把 PB1 配成 TIM3_CH4 的 PWM */
-#endif
-
     /* 以宏为准设置预分频/周期：CubeMX 里若还是 83/19999（1µs 一格），
-       会被改成 SERVO_PSC/SERVO_ARR（41/39999 = 0.5µs 一格）。
+       会被改成 SERVO_PSC/SERVO_ARR（1µs 一格时是 83/19999；0.5µs 一格时是 41/39999）。
        PSC/ARR/CCR 都有预装载，必须靠 EGR.UG 一次性锁进活动寄存器；
        UG 的位置在下面"6 路 CCR 都写完"之后（写在这里会把旧 CCR 锁进去）。 */
     htim2.Init.Prescaler = SERVO_PSC;
@@ -197,11 +163,12 @@ void RobotArm_StartPWM(void) {
     __HAL_TIM_SET_COUNTER(&htim3, 0U);
 
     for (i = 0; i < ROBOTARM_AXIS_NUM; i++) {
-        s_pos[i] = (float)s_boot[i];
+        s_pos[i] = (float)ROBOTARM_NEUTRAL;
         s_target[i] = s_pos[i];
         s_vel[i] = 0.0f;
         s_acc[i] = 0.0f;
-        Servo_Write(i, s_boot[i]); /* 先给“起始姿势”的脉宽，再开通道 */
+        s_go_ms[i] = 0U;
+        Servo_Write(i, (uint8_t)ROBOTARM_NEUTRAL); /* 先给中位脉宽，再开通道 */
     }
 
     /* ⚠️ 顺序要点：CCR 也是有预装载的。必须等 6 路 CCR 都写进影子寄存器之后，
@@ -214,74 +181,30 @@ void RobotArm_StartPWM(void) {
     htim3.Instance->EGR = TIM_EGR_UG;
     __HAL_TIM_CLEAR_FLAG(&htim3, TIM_FLAG_UPDATE);
 
+    /* 上电即输出中位脉宽、逐路使能：手臂从当前姿态自己回到中位。
+           分时使能是为了错开六路同时起动的冲击电流。 */
     for (i = 0; i < ROBOTARM_AXIS_NUM; i++) {
         HAL_TIM_PWM_Start(s_ch[i].htim, s_ch[i].channel);
         HAL_Delay(ROBOTARM_START_GAP_MS);
     }
-
     s_started = 1;
-
-    /* 首帧已在上面 s_boot 那批写掉了，这里不再重复写一遍 —— 六路同一毫秒起动
-     * 会把冲击电流叠加起来。 */
 }
 
-/* 软启动 + 固定时长线性回中位；本来就在中位就直接返回 */
 void RobotArm_Init(void) {
-    float from[ROBOTARM_AXIS_NUM];
-    uint16_t steps;
-    uint16_t s;
     uint8_t i;
-    uint8_t need = 0;
     const float neutral = (float)ROBOTARM_NEUTRAL;
 
+    /* 上电就把六路按中位脉宽逐路使能：舵机自己会从当前姿态回到 90°。
+       位置在软件里是不知道的（无反馈），所以这里不做插补，只把状态归到中位。 */
     RobotArm_StartPWM();
 
-    for (i = 0; i < ROBOTARM_AXIS_NUM; i++) {
-        if (fabsf(s_pos[i] - neutral) > 0.001f)
-            need = 1U;
-        s_vel[i] = 0.0f;
-        s_acc[i] = 0.0f;
-        s_target[i] = neutral;
-    }
-    if (!need)
-        return; /* 已经在中位，不用再走一遍 */
-
-    for (i = 0; i < ROBOTARM_AXIS_NUM; i++) {
-        from[i] = s_pos[i];
-    }
-
-    steps = (uint16_t)(ROBOTARM_CENTER_MS / ROBOTARM_TICK_MS);
-    if (steps < 1U)
-        steps = 1U;
-
-    for (s = 1; s <= steps; s++) {
-        float k = (float)s / (float)steps;
-        for (i = 0; i < ROBOTARM_AXIS_NUM; i++) {
-            s_pos[i] = from[i] + (neutral - from[i]) * k;
-            Output_Pos(i);
-        }
-        HAL_Delay(ROBOTARM_TICK_MS);
-    }
-
-    /* 终点对齐，吃掉浮点误差 */
     for (i = 0; i < ROBOTARM_AXIS_NUM; i++) {
         s_pos[i] = neutral;
         s_target[i] = neutral;
         s_vel[i] = 0.0f;
         s_acc[i] = 0.0f;
-        Output_Pos(i);
     }
-}
-
-/** 设置上电时的起始姿势（必须在 RobotArm_Init 之前调用才有效） */
-void RobotArm_SetBootPose(const uint8_t angle[ROBOTARM_AXIS_NUM]) {
-    uint8_t i;
-
-    if (s_started)
-        return;
-    for (i = 0; i < ROBOTARM_AXIS_NUM; i++) {
-        s_boot[i] = ClampDeg(i, (int16_t)angle[i]);
-    }
+    s_moving = 0U;
 }
 
 void RobotArm_SetLimit(uint8_t axis, uint8_t min_deg, uint8_t max_deg) {
@@ -324,10 +247,15 @@ void RobotArm_SetAccel(uint8_t axis, uint16_t deg_per_sec2) {
 void RobotArm_SetCalib(uint8_t axis, uint32_t min_ticks, uint32_t max_ticks) {
     if (axis >= ROBOTARM_AXIS_NUM)
         return;
-    if (min_ticks < 100U || max_ticks > 40000U)
-        return; /* 0.5µs 单位下的合理区间 */
-    if (max_ticks < min_ticks + 400U)
-        return; /* 至少 200µs 行程 */
+    /* 合法窗口就按宏卡死（0.5~2.5ms，行程至少 200µs）。
+       调用方若把微秒误当计数传进来（比如 4000），这里必须拦掉，
+       否则 CCR >= ARR 会让该路输出恒高，舵机堵在机械限位上发烫。 */
+    if (min_ticks < SERVO_MIN_TICKS || max_ticks > SERVO_MAX_TICKS) {
+        return;
+    }
+    if (max_ticks < min_ticks + (200UL * SERVO_TICKS_PER_US)) {
+        return;
+    }
 
     Lock();
     s_tmin[axis] = min_ticks;
@@ -362,15 +290,22 @@ void RobotArm_SetTarget(uint8_t axis, uint8_t angle) {
         return;
     Lock();
     s_target[axis] = (float)ClampDeg(axis, (int16_t)angle);
+    s_go_ms[axis] = 0U; /* 单轴命令（夹爪/点动）不延迟 */
     Unlock();
 }
 
 void RobotArm_SetTargets(const uint8_t angle[ROBOTARM_AXIS_NUM]) {
     uint8_t i;
+    uint32_t now = HAL_GetTick();
 
+    /* 错峰起步：第 i 轴晚 i*ROBOTARM_STAGGER_MS 开始加速。
+     * 六路同时起步的峰值电流是单路的 6 倍，电源会被拉塌（表现为"一动就抽"）。 */
+    Lock();
     for (i = 0; i < ROBOTARM_AXIS_NUM; i++) {
-        RobotArm_SetTarget(i, angle[i]);
+        s_target[i] = (float)ClampDeg(i, (int16_t)angle[i]);
+        s_go_ms[i] = now + (uint32_t)i * ROBOTARM_STAGGER_MS;
     }
+    Unlock();
 }
 
 /* 带时长：按位移反算各轴速度，保证六轴同时到位 */
@@ -397,6 +332,7 @@ void RobotArm_SetTargetsTimed(const uint8_t angle[ROBOTARM_AXIS_NUM], uint16_t d
 
         s_speed[i] = (uint16_t)spu;
         s_target[i] = tgt;
+        s_go_ms[i] = 0U; /* 带时长的命令要求六轴同时到位，不能再错峰 */
     }
     Unlock();
 }
@@ -432,6 +368,12 @@ void RobotArm_Update(void) {
         float dist, rem, vmax, a, v, acc, acc_tgt, da, stopd, step;
         float lo, hi, edge, zone;
 
+        /* 错峰：还没轮到这一轴，就保持不动（但仍算"在运动"，避免被误判到位） */
+        if (HAL_GetTick() < s_go_ms[i]) {
+            moving = 1U;
+            continue;
+        }
+
         dist = s_target[i] - s_pos[i];
         if (fabsf(dist) < 1e-4f) {
             s_pos[i] = s_target[i];
@@ -458,6 +400,17 @@ void RobotArm_Update(void) {
             vmax *= pct * 0.01f;
             if (vmax < 0.5f)
                 vmax = 0.5f;
+        }
+
+        /* 收尾降速：最后 5 度把速度上限从 vmax 线性压到 40°/s，越接近目标越慢。
+         * 大臂（承受整臂重量）在刹停瞬间最容易"抽一下"，减小停下来的动能最有效。 */
+        if (rem < ROBOTARM_LAND_ZONE_DEG) {
+            float land_v = ROBOTARM_LAND_DPS * rem / ROBOTARM_LAND_ZONE_DEG;
+
+            if (land_v < 6.0f)
+                land_v = 6.0f;
+            if (vmax > land_v)
+                vmax = land_v;
         }
 
         a = (float)s_accel[i];
@@ -539,15 +492,11 @@ uint8_t RobotArm_GetAngle(uint8_t axis) {
 
 /* 与 Servo_Write_deg 完全同一套换算，只是把结果换算成微秒返回：
  * 用来在 OLED 上显示"实际下发的脉宽"，一眼判断是固件没给 1500，还是硬件没收到。 */
-uint16_t RobotArm_GetPulseUs(uint8_t axis) {
+static uint16_t Pos_To_Us(uint8_t axis, float pos) {
     float span;
     float t;
-    float deg;
+    float deg = pos;
 
-    if (axis >= ROBOTARM_AXIS_NUM)
-        return 0U;
-
-    deg = s_pos[axis];
     if (deg < 0.0f)
         deg = 0.0f;
     if (deg > 180.0f)
@@ -559,6 +508,33 @@ uint16_t RobotArm_GetPulseUs(uint8_t axis) {
     t = (float)s_tmin[axis] + span * deg * (1.0f / 180.0f);
 
     return (uint16_t)((t * (float)SERVO_TICK_NS) / 1000.0f + 0.5f);
+}
+
+uint32_t RobotArm_CcrWrites(void) {
+    return s_ccr_writes;
+}
+
+uint16_t RobotArm_GetPulseUs(uint8_t axis) {
+    if (axis >= ROBOTARM_AXIS_NUM)
+        return 0U;
+    return Pos_To_Us(axis, s_pos[axis]);
+}
+
+/* 6 个角度 + 6 个脉宽一次拷全：OLED 每 100ms 读 12 次的话，读到的是 12 个不同时刻，
+ * 屏上会出现"角度和脉宽对不上"的假象。持锁一次就够。 */
+void RobotArm_Snapshot(uint8_t angle[ROBOTARM_AXIS_NUM], uint16_t pulse[ROBOTARM_AXIS_NUM]) {
+    uint8_t i;
+
+    Lock();
+    for (i = 0U; i < ROBOTARM_AXIS_NUM; i++) {
+        if (angle != 0) {
+            angle[i] = (uint8_t)(s_pos[i] + 0.5f);
+        }
+        if (pulse != 0) {
+            pulse[i] = Pos_To_Us(i, s_pos[i]);
+        }
+    }
+    Unlock();
 }
 
 float RobotArm_GetAngleF(uint8_t axis) {
@@ -581,15 +557,21 @@ void RobotArm_SetTargetF(uint8_t axis, float deg) {
         return;
     Lock();
     s_target[axis] = ClampDegF(axis, deg);
+    s_go_ms[axis] = 0U;
     Unlock();
 }
 
 void RobotArm_SetTargetsF(const float deg[ROBOTARM_AXIS_NUM]) {
     uint8_t i;
+    uint32_t now = HAL_GetTick();
 
+    /* 同 SetTargets：多轴命令错峰起步，压低启动电流峰值 */
+    Lock();
     for (i = 0; i < ROBOTARM_AXIS_NUM; i++) {
-        RobotArm_SetTargetF(i, deg[i]);
+        s_target[i] = ClampDegF(i, deg[i]);
+        s_go_ms[i] = now + (uint32_t)i * ROBOTARM_STAGGER_MS;
     }
+    Unlock();
 }
 
 /* 浮点版带时长（0.1° 级插补用，不先取整到度） */
@@ -616,6 +598,7 @@ void RobotArm_SetTargetsTimedF(const float deg[ROBOTARM_AXIS_NUM], uint16_t dura
 
         s_speed[i] = (uint16_t)spu;
         s_target[i] = tgt;
+        s_go_ms[i] = 0U; /* 带时长的命令要求六轴同时到位，不能再错峰 */
     }
     Unlock();
 }

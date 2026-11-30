@@ -8,6 +8,7 @@
 #include "IAP.h"
 #include "RobotArm.h"
 #include "NetLink.h"
+#include "Watchdog.h"
 
 #include <string.h>
 
@@ -36,12 +37,12 @@ static backup_hdr_t s_hdr; /* 最近一次从 W25Q16 读到的备份头 */
 static uint32_t Bak_CRC32(const void *data, uint32_t len) {
     const uint8_t *p = (const uint8_t *)data;
     uint32_t crc = 0xFFFFFFFFUL;
-    uint32_t i;
-    int b;
+    uint32_t pos;
+    int byte;
 
-    for (i = 0U; i < len; i++) {
-        crc ^= (uint32_t)p[i];
-        for (b = 0; b < 8; b++) {
+    for (pos = 0U; pos < len; pos++) {
+        crc ^= (uint32_t)p[pos];
+        for (byte = 0; byte < 8; byte++) {
             if ((crc & 1UL) != 0UL) {
                 crc = (crc >> 1) ^ 0xEDB88320UL;
             } else {
@@ -55,14 +56,14 @@ static uint32_t Bak_CRC32(const void *data, uint32_t len) {
 /* 固件标识：把版本字符串揉成一个 32 位数，只用来在串口/网页上显示"备份是哪一版" */
 static uint32_t Bak_Tag(void) {
     const char *v = NET_FW_VERSION;
-    uint32_t h = 2166136261UL;
+    uint32_t hash = 2166136261UL;
 
     while (*v != '\0') {
-        h ^= (uint32_t)(uint8_t)(*v);
-        h *= 16777619UL;
+        hash ^= (uint32_t)(uint8_t)(*v);
+        hash *= 16777619UL;
         v++;
     }
-    return h;
+    return hash;
 }
 
 /* ------------------------------------------------------------------ */
@@ -111,19 +112,19 @@ uint8_t Backup_HasValid(void) {
     static uint8_t buf[256];
     uint32_t crc = 0xFFFFFFFFUL;
     uint32_t off = 0U;
-    uint32_t n;
-    uint32_t i;
-    int b;
+    uint32_t count;
+    uint32_t idx;
+    int slot;
 
     while (off < s_hdr.size) {
-        n = s_hdr.size - off;
-        if (n > sizeof(buf)) {
-            n = sizeof(buf);
+        count = s_hdr.size - off;
+        if (count > sizeof(buf)) {
+            count = sizeof(buf);
         }
-        W25Q_Read(BAK_IMG_ADDR + off, buf, n);
-        for (i = 0U; i < n; i++) {
-            crc ^= (uint32_t)buf[i];
-            for (b = 0; b < 8; b++) {
+        W25Q_Read(BAK_IMG_ADDR + off, buf, count);
+        for (idx = 0U; idx < count; idx++) {
+            crc ^= (uint32_t)buf[idx];
+            for (slot = 0; slot < 8; slot++) {
                 if ((crc & 1UL) != 0UL) {
                     crc = (crc >> 1) ^ 0xEDB88320UL;
                 } else {
@@ -131,7 +132,7 @@ uint8_t Backup_HasValid(void) {
                 }
             }
         }
-        off += n;
+        off += count;
     }
 
     return ((~crc) == s_hdr.crc) ? 1U : 0U;
@@ -151,6 +152,7 @@ uint8_t Backup_SaveRunning(void) {
     backup_hdr_t h;
     uint32_t size;
     uint32_t crc;
+    uint32_t off;
 
     if (s_ready != 0U) {
         return 1U;
@@ -163,12 +165,27 @@ uint8_t Backup_SaveRunning(void) {
 
     crc = Bak_CRC32((const void *)IAP_APP_BASE, size);
 
-    /* 先写镜像，最后写头：中途掉电时旧头仍指向旧镜像，不会出现"头新身旧" */
-    if (W25Q_EraseRange(BAK_IMG_ADDR, size) != 0U) {
-        return 3U;
+    /* 先写镜像，最后写头：中途掉电时旧头仍指向旧镜像，不会出现"头新身旧"。
+     * 40KB 整段擦+写要 1s 以上，期间没有任何任务能喂狗 → 按 4KB 分片，片间喂一次。
+     * 分片不改变数据布局，掉电语义仍然是"整段写完之后才动头"。 */
+    for (off = 0U; off < size; off += 4096U) {
+        if (W25Q_EraseSector(BAK_IMG_ADDR + off) != 0U) {
+            return 3U;
+        }
+        Watchdog_FeedRaw();
     }
-    if (W25Q_Write(BAK_IMG_ADDR, (const uint8_t *)IAP_APP_BASE, size) != 0U) {
-        return 4U;
+
+    for (off = 0U; off < size; off += 4096U) {
+        uint32_t chunk_len = size - off;
+
+        if (chunk_len > 4096U) {
+            chunk_len = 4096U;
+        }
+        if (W25Q_Write(BAK_IMG_ADDR + off, (const uint8_t *)(IAP_APP_BASE + off), chunk_len) !=
+            0U) {
+            return 4U;
+        }
+        Watchdog_FeedRaw();
     }
 
     h.magic = BAK_MAGIC;

@@ -68,7 +68,7 @@ extern uint32_t SystemCoreClock;
 #define configTICK_RATE_HZ ((TickType_t)1000)
 #define configMAX_PRIORITIES (56)
 #define configMINIMAL_STACK_SIZE ((uint16_t)128)
-#define configTOTAL_HEAP_SIZE ((size_t)15360)
+#define configTOTAL_HEAP_SIZE ((size_t)24576)
 
 /* 栈溢出 / 堆分配失败检测：freertos.c 里的 vApplicationStackOverflowHook /
    vApplicationMallocFailedHook 只有打开这两个宏才会被调用，否则是死代码，
